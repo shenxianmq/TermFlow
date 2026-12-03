@@ -698,6 +698,7 @@ public final class VaultStore: ObservableObject {
 
     public func upsertSnippet(_ snippet: Snippet) {
         var updated = snippet
+        updated.subCategory = Snippet.normalizeSubCategory(updated.subCategory)
         updated.updatedAt = Date()
         if let idx = snippets.firstIndex(where: { $0.id == updated.id }) {
             snippets[idx] = updated
@@ -720,15 +721,56 @@ public final class VaultStore: ObservableObject {
         }
     }
 
-    public func updateSnippetsCategory(ids: Set<UUID>, category: String) {
+    public func updateSnippetsCategory(ids: Set<UUID>, category: String, subCategory: String? = nil) {
         guard !ids.isEmpty else { return }
-        let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.isEmpty ? "通用" : trimmed
+        let normalized = Snippet.normalizeCategory(category)
+        let normalizedSub = Snippet.normalizeSubCategory(subCategory)
         let now = Date()
         var didChange = false
         for idx in snippets.indices where ids.contains(snippets[idx].id) {
-            if snippets[idx].category != normalized {
+            if snippets[idx].category != normalized || snippets[idx].normalizedSubCategory != normalizedSub {
                 snippets[idx].category = normalized
+                snippets[idx].subCategory = normalizedSub
+                snippets[idx].updatedAt = now
+                didChange = true
+            }
+        }
+        if didChange {
+            scheduleSave()
+        }
+    }
+
+    public func renameSnippetSubCategory(inCategory category: String, from oldName: String, to newName: String) {
+        let targetCategory = Snippet.normalizeCategory(category, fallback: "未分组")
+        guard let sourceSub = Snippet.normalizeSubCategory(oldName) else { return }
+        let targetSub = Snippet.normalizeSubCategory(newName)
+        guard sourceSub != targetSub else { return }
+
+        let now = Date()
+        var didChange = false
+        for idx in snippets.indices {
+            let itemCategory = Snippet.normalizeCategory(snippets[idx].category, fallback: "未分组")
+            if itemCategory == targetCategory, snippets[idx].normalizedSubCategory == sourceSub {
+                snippets[idx].subCategory = targetSub
+                snippets[idx].updatedAt = now
+                didChange = true
+            }
+        }
+        if didChange {
+            scheduleSave()
+        }
+    }
+
+    public func dissolveSnippetSubCategory(inCategory category: String, name: String) {
+        let targetCategory = Snippet.normalizeCategory(category, fallback: "未分组")
+        guard let sourceSub = Snippet.normalizeSubCategory(name) else { return }
+
+        let now = Date()
+        var didChange = false
+        for idx in snippets.indices {
+            let itemCategory = Snippet.normalizeCategory(snippets[idx].category, fallback: "未分组")
+            if itemCategory == targetCategory, snippets[idx].normalizedSubCategory == sourceSub {
+                snippets[idx].subCategory = nil
                 snippets[idx].updatedAt = now
                 didChange = true
             }

@@ -1068,7 +1068,7 @@ public final class AppWorkspaceViewModel: ObservableObject {
                 items.append(CommandPaletteItem(
                     id: "snippet.\(snippet.id.uuidString)",
                     title: snippet.command,
-                    subtitle: "\(scopePrefix)\(snippet.label) · \(snippet.category)",
+                    subtitle: "\(scopePrefix)\(snippet.label) · \(snippet.categoryDisplayPath)",
                     icon: "curlybraces",
                     category: "代码片段",
                     kind: .runSnippet(snippet),
@@ -1077,18 +1077,41 @@ public final class AppWorkspaceViewModel: ObservableObject {
             }
         } else {
             let matches = snippetMatcher.match(query: trimmed, in: candidateSnippets, limit: 8)
+            var matchedSnippetIds = Set<UUID>()
             for match in matches {
+                matchedSnippetIds.insert(match.snippet.id)
                 let isDedicated = activeContext.map { match.snippet.scope.isDedicated(to: $0) } ?? false
                 let scopePrefix = isDedicated ? "专属 · " : ""
                 items.append(CommandPaletteItem(
                     id: "snippet.\(match.snippet.id.uuidString)",
                     title: match.snippet.command,
-                    subtitle: "\(scopePrefix)\(match.snippet.label) · \(match.snippet.category)",
+                    subtitle: "\(scopePrefix)\(match.snippet.label) · \(match.snippet.categoryDisplayPath)",
                     icon: "curlybraces",
                     category: "代码片段",
                     kind: .runSnippet(match.snippet),
                     score: min(92.0, match.score * 0.6 + 25.0) + (isDedicated ? 5.0 : 0.0)
                 ))
+            }
+            if matchedSnippetIds.count < 8 {
+                let remaining = 8 - matchedSnippetIds.count
+                let metadataHits = candidateSnippets.filter { snippet in
+                    guard !matchedSnippetIds.contains(snippet.id) else { return false }
+                    return snippet.categoryDisplayPath.localizedCaseInsensitiveContains(trimmed)
+                        || snippet.tags.contains { $0.localizedCaseInsensitiveContains(trimmed) }
+                }.prefix(remaining)
+                for snippet in metadataHits {
+                    let isDedicated = activeContext.map { snippet.scope.isDedicated(to: $0) } ?? false
+                    let scopePrefix = isDedicated ? "专属 · " : ""
+                    items.append(CommandPaletteItem(
+                        id: "snippet.\(snippet.id.uuidString)",
+                        title: snippet.command,
+                        subtitle: "\(scopePrefix)\(snippet.label) · \(snippet.categoryDisplayPath)",
+                        icon: "curlybraces",
+                        category: "代码片段",
+                        kind: .runSnippet(snippet),
+                        score: 24.0 + (isDedicated ? 4.0 : 0.0) + Double(min(snippet.usageCount, 20)) * 0.1
+                    ))
+                }
             }
         }
 

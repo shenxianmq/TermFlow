@@ -1475,4 +1475,64 @@ final class StorageAndImportersTests: XCTestCase {
         XCTAssertEqual(reloaded.snippets.map(\.id), [s2.id])
         XCTAssertEqual(reloaded.snippets.first?.category, "容器运维")
     }
+
+    @MainActor
+    func testSnippetSubCategoryCodableAndVaultStoreOperations() throws {
+        // Legacy JSON without subCategory decodes cleanly with nil subCategory
+        let legacyJSON = """
+        {
+          "id": "00000000-0000-0000-0000-000000000042",
+          "label": "Old Snippet",
+          "command": "docker ps",
+          "category": "Docker"
+        }
+        """
+        let legacySnippet = try JSONDecoder().decode(Snippet.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacySnippet.subCategory)
+        XCTAssertEqual(legacySnippet.categoryDisplayPath, "Docker")
+
+        // Blank subCategory normalizes to nil; non-empty trims whitespace
+        let trimmedBlank = Snippet(label: "A", command: "ls", category: "Docker", subCategory: "   ")
+        XCTAssertNil(trimmedBlank.subCategory)
+        let withSub = Snippet(label: "B", command: "docker compose up -d", category: "Docker", subCategory: "  Compose ")
+        XCTAssertEqual(withSub.subCategory, "Compose")
+        XCTAssertEqual(withSub.categoryDisplayPath, "Docker / Compose")
+
+        let tempDir = try makeTempDirectory(name: "vault-snippet-subfolders")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = VaultStore(dataDirectory: tempDir, secrets: InMemorySecretStore())
+        let s1 = Snippet(label: "Up", command: "docker compose up -d", category: "Docker", subCategory: "Compose")
+        let s2 = Snippet(label: "Logs", command: "docker compose logs -f", category: "Docker", subCategory: "Compose")
+        let s3 = Snippet(label: "Prune", command: "docker system prune -f", category: "Docker", subCategory: nil)
+        let s4 = Snippet(label: "K8s Compose", command: "kubectl get pods", category: "K8s", subCategory: "Compose")
+        store.upsertSnippet(s1)
+        store.upsertSnippet(s2)
+        store.upsertSnippet(s3)
+        store.upsertSnippet(s4)
+
+        // Rename sub-folder only affects snippets inside the matching primary category
+        store.renameSnippetSubCategory(inCategory: "Docker", from: "Compose", to: "编排")
+        XCTAssertEqual(store.snippets.first(where: { $0.id == s1.id })?.subCategory, "编排")
+        XCTAssertEqual(store.snippets.first(where: { $0.id == s2.id })?.subCategory, "编排")
+        XCTAssertNil(store.snippets.first(where: { $0.id == s3.id })?.subCategory)
+        XCTAssertEqual(store.snippets.first(where: { $0.id == s4.id })?.subCategory, "Compose")
+
+        // Batch update moves snippet into sub-folder
+        store.updateSnippetsCategory(ids: [s3.id], category: "Docker", subCategory: "清理")
+        XCTAssertEqual(store.snippets.first(where: { $0.id == s3.id })?.subCategory, "清理")
+
+        // Dissolve sub-folder returns snippets to parent category root without deleting them
+        store.dissolveSnippetSubCategory(inCategory: "Docker", name: "编排")
+        XCTAssertNil(store.snippets.first(where: { $0.id == s1.id })?.subCategory)
+        XCTAssertNil(store.snippets.first(where: { $0.id == s2.id })?.subCategory)
+        XCTAssertEqual(store.snippets.first(where: { $0.id == s1.id })?.category, "Docker")
+
+        // Persistence round-trip preserves subCategory
+        store.flushPendingSaveSynchronously()
+        let reloaded = VaultStore(dataDirectory: tempDir, secrets: InMemorySecretStore())
+        XCTAssertEqual(reloaded.snippets.first(where: { $0.id == s3.id })?.subCategory, "清理")
+        XCTAssertEqual(reloaded.snippets.first(where: { $0.id == s4.id })?.subCategory, "Compose")
+        XCTAssertNil(reloaded.snippets.first(where: { $0.id == s1.id })?.subCategory)
+    }
 }

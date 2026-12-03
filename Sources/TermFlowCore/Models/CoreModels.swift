@@ -158,6 +158,7 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
     public var label: String
     public var command: String
     public var category: String
+    public var subCategory: String?
     public var tags: [String]
     public var autoExecute: Bool
     public var scope: SnippetScope
@@ -166,11 +167,35 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
     public var createdAt: Date
     public var updatedAt: Date
 
+    public static func normalizeCategory(_ raw: String, fallback: String = "通用") -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    public static func normalizeSubCategory(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public var normalizedSubCategory: String? {
+        Self.normalizeSubCategory(subCategory)
+    }
+
+    public var categoryDisplayPath: String {
+        let primary = Self.normalizeCategory(category, fallback: "未分组")
+        if let sub = normalizedSubCategory {
+            return "\(primary) / \(sub)"
+        }
+        return primary
+    }
+
     public init(
         id: UUID = UUID(),
         label: String,
         command: String,
         category: String = "General",
+        subCategory: String? = nil,
         tags: [String] = [],
         autoExecute: Bool = true,
         scope: SnippetScope = .all,
@@ -183,6 +208,7 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
         self.label = label
         self.command = command
         self.category = category
+        self.subCategory = Self.normalizeSubCategory(subCategory)
         self.tags = tags
         self.autoExecute = autoExecute
         self.scope = scope
@@ -197,6 +223,7 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
         case label
         case command
         case category
+        case subCategory
         case tags
         case autoExecute
         case scope
@@ -212,6 +239,7 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
         self.label = try c.decode(String.self, forKey: .label)
         self.command = try c.decode(String.self, forKey: .command)
         self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? "General"
+        self.subCategory = Self.normalizeSubCategory(try c.decodeIfPresent(String.self, forKey: .subCategory))
         self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         self.autoExecute = try c.decodeIfPresent(Bool.self, forKey: .autoExecute) ?? true
         self.scope = try c.decodeIfPresent(SnippetScope.self, forKey: .scope) ?? .all

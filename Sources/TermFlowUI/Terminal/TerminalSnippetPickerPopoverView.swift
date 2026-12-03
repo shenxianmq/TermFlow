@@ -14,13 +14,37 @@ public struct SnippetCategoryOption: Identifiable, Hashable, Sendable {
     }
 }
 
+public enum SnippetSubCategoryFilter: Hashable, Sendable {
+    case all
+    case folder(String)
+    case ungrouped
+}
+
+public struct SnippetSubCategoryOption: Identifiable, Hashable, Sendable {
+    public var id: SnippetSubCategoryFilter { filter }
+    public let filter: SnippetSubCategoryFilter
+    public let title: String
+    public let count: Int
+
+    public init(filter: SnippetSubCategoryFilter, title: String, count: Int) {
+        self.filter = filter
+        self.title = title
+        self.count = count
+    }
+}
+
 public enum SnippetPickerFilter {
     public static let allCategory = "全部"
     public static let fallbackCategory = "未分组"
+    public static let ungroupedSubCategoryTitle = "未归类"
 
     public static func normalizedCategory(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? fallbackCategory : trimmed
+    }
+
+    public static func normalizedSubCategory(_ raw: String?) -> String? {
+        Snippet.normalizeSubCategory(raw)
     }
 
     public static func scopedSnippets(
@@ -50,20 +74,86 @@ public enum SnippetPickerFilter {
         return [SnippetCategoryOption(name: allCategory, count: snippets.count)] + sortedGroups
     }
 
+    public static func existingSubCategories(for snippets: [Snippet], in category: String) -> [String] {
+        let target = normalizedCategory(category)
+        var names = Set<String>()
+        for snippet in snippets where normalizedCategory(snippet.category) == target {
+            if let sub = normalizedSubCategory(snippet.subCategory) {
+                names.insert(sub)
+            }
+        }
+        return names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    public static func subCategories(for snippets: [Snippet], in category: String) -> [SnippetSubCategoryOption] {
+        guard category != allCategory else { return [] }
+        let target = normalizedCategory(category)
+        let inCategory = snippets.filter { normalizedCategory($0.category) == target }
+        guard !inCategory.isEmpty else { return [] }
+
+        var folderCounts: [String: Int] = [:]
+        var directCount = 0
+        for snippet in inCategory {
+            if let sub = normalizedSubCategory(snippet.subCategory) {
+                folderCounts[sub, default: 0] += 1
+            } else {
+                directCount += 1
+            }
+        }
+        guard !folderCounts.isEmpty else { return [] }
+
+        var options: [SnippetSubCategoryOption] = [
+            SnippetSubCategoryOption(filter: .all, title: allCategory, count: inCategory.count)
+        ]
+        let sortedFolders = folderCounts.keys.sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
+        for name in sortedFolders {
+            options.append(SnippetSubCategoryOption(
+                filter: .folder(name),
+                title: name,
+                count: folderCounts[name] ?? 0
+            ))
+        }
+        if directCount > 0 {
+            options.append(SnippetSubCategoryOption(
+                filter: .ungrouped,
+                title: ungroupedSubCategoryTitle,
+                count: directCount
+            ))
+        }
+        return options
+    }
+
     public static func filter(
         snippets: [Snippet],
         category: String,
+        subCategory: SnippetSubCategoryFilter = .all,
         query: String,
         context: SnippetTargetContext? = nil,
         includeAllScopes: Bool = false,
         matcher: SnippetMatcher = SnippetMatcher()
     ) -> [Snippet] {
         let scoped = scopedSnippets(snippets, context: context, includeAllScopes: includeAllScopes)
+        let categoryScoped: [Snippet]
+        if category == allCategory {
+            categoryScoped = scoped
+        } else {
+            categoryScoped = scoped.filter { normalizedCategory($0.category) == category }
+        }
+
         let base: [Snippet]
         if category == allCategory {
-            base = scoped
+            base = categoryScoped
         } else {
-            base = scoped.filter { normalizedCategory($0.category) == category }
+            switch subCategory {
+            case .all:
+                base = categoryScoped
+            case .folder(let folderName):
+                base = categoryScoped.filter { normalizedSubCategory($0.subCategory) == folderName }
+            case .ungrouped:
+                base = categoryScoped.filter { normalizedSubCategory($0.subCategory) == nil }
+            }
         }
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -96,8 +186,10 @@ public enum SnippetPickerFilter {
         let metadataMatches = base.filter { snippet in
             guard !seen.contains(snippet.id) else { return false }
             let categoryMatches = normalizedCategory(snippet.category).localizedCaseInsensitiveContains(trimmed)
+            let subCategoryMatches = normalizedSubCategory(snippet.subCategory)?.localizedCaseInsensitiveContains(trimmed) ?? false
+            let pathMatches = snippet.categoryDisplayPath.localizedCaseInsensitiveContains(trimmed)
             let tagMatches = snippet.tags.contains { $0.localizedCaseInsensitiveContains(trimmed) }
-            if categoryMatches || tagMatches {
+            if categoryMatches || subCategoryMatches || pathMatches || tagMatches {
                 seen.insert(snippet.id)
                 return true
             }
@@ -132,6 +224,7 @@ public struct TerminalSnippetPickerPopoverView: View {
 
     @State private var searchQuery: String = ""
     @State private var selectedCategory: String = SnippetPickerFilter.allCategory
+    @State private var selectedSubCategory: SnippetSubCategoryFilter = .all
     @State private var showAllScopes: Bool = false
     @State private var selectedIndex: Int = 0
     @State private var keyboardScrollToken: Int = 0
@@ -195,14 +288,42 @@ public struct TerminalSnippetPickerPopoverView: View {
         return SnippetPickerFilter.allCategory
     }
 
+    private var subCategoryOptions: [SnippetSubCategoryOption] {
+        SnippetPickerFilter.subCategories(for: scopedBaseSnippets, in: effectiveCategory)
+    }
+
+    private var effectiveSubCategory: SnippetSubCategoryFilter {
+        guard !subCategoryOptions.isEmpty else { return .all }
+        if subCategoryOptions.contains(where: { $0.filter == selectedSubCategory }) {
+            return selectedSubCategory
+        }
+        return .all
+    }
+
     private var filteredSnippets: [Snippet] {
         SnippetPickerFilter.filter(
             snippets: workspace.vault.snippets,
             category: effectiveCategory,
+            subCategory: effectiveSubCategory,
             query: searchQuery,
             context: effectiveContext,
             includeAllScopes: showAllScopes
         )
+    }
+
+    private var hasMatchesInCurrentCategory: Bool {
+        guard effectiveCategory != SnippetPickerFilter.allCategory,
+              effectiveSubCategory != .all else { return false }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return !SnippetPickerFilter.filter(
+            snippets: workspace.vault.snippets,
+            category: effectiveCategory,
+            subCategory: .all,
+            query: trimmed,
+            context: effectiveContext,
+            includeAllScopes: showAllScopes
+        ).isEmpty
     }
 
     private var hasMatchesInAllCategories: Bool {
@@ -212,6 +333,7 @@ public struct TerminalSnippetPickerPopoverView: View {
         return !SnippetPickerFilter.filter(
             snippets: workspace.vault.snippets,
             category: SnippetPickerFilter.allCategory,
+            subCategory: .all,
             query: trimmed,
             context: effectiveContext,
             includeAllScopes: showAllScopes
@@ -223,6 +345,7 @@ public struct TerminalSnippetPickerPopoverView: View {
         return !SnippetPickerFilter.filter(
             snippets: workspace.vault.snippets,
             category: SnippetPickerFilter.allCategory,
+            subCategory: .all,
             query: searchQuery,
             context: effectiveContext,
             includeAllScopes: true
@@ -232,6 +355,8 @@ public struct TerminalSnippetPickerPopoverView: View {
     public var body: some View {
         let categories = categoryOptions
         let activeCategory = effectiveCategory
+        let subCategories = subCategoryOptions
+        let activeSubCategory = effectiveSubCategory
         let snippets = filteredSnippets
 
         VStack(alignment: .leading, spacing: 0) {
@@ -326,14 +451,38 @@ public struct TerminalSnippetPickerPopoverView: View {
                             isActive: activeCategory == option.name,
                             palette: palette
                         ) {
-                            selectedCategory = option.name
+                            if selectedCategory != option.name {
+                                selectedCategory = option.name
+                                selectedSubCategory = .all
+                            }
                             selectedIndex = 0
                         }
                     }
                 }
                 .padding(.horizontal, 12)
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, subCategories.isEmpty ? 10 : 6)
+
+            if !subCategories.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(subCategories) { option in
+                            SnippetSubCategoryChipView(
+                                title: option.title,
+                                count: option.count,
+                                icon: subCategoryIcon(for: option.filter),
+                                isActive: activeSubCategory == option.filter,
+                                palette: palette
+                            ) {
+                                selectedSubCategory = option.filter
+                                selectedIndex = 0
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .padding(.bottom, 10)
+            }
 
             Rectangle()
                 .fill(palette.border)
@@ -349,11 +498,20 @@ public struct TerminalSnippetPickerPopoverView: View {
                             ForEach(Array(snippets.enumerated()), id: \.element.id) { index, snippet in
                                 let isDedicated = effectiveContext.map { snippet.scope.isDedicated(to: $0) } ?? false
                                 let isOtherScope = showAllScopes && (effectiveContext.map { !snippet.scope.isApplicable(to: $0) } ?? false)
+                                let badgeText: String? = {
+                                    if activeCategory == SnippetPickerFilter.allCategory {
+                                        return snippet.categoryDisplayPath
+                                    }
+                                    if activeSubCategory == .all {
+                                        return snippet.normalizedSubCategory
+                                    }
+                                    return nil
+                                }()
                                 SnippetPickerRowView(
                                     snippet: snippet,
                                     isDedicated: isDedicated,
                                     isOtherScope: isOtherScope,
-                                    showCategoryBadge: activeCategory == SnippetPickerFilter.allCategory,
+                                    categoryBadgeText: badgeText,
                                     isSelected: index == clampedSelectedIndex(for: snippets),
                                     isHovered: hoveredSnippetId == snippet.id,
                                     palette: palette,
@@ -466,6 +624,14 @@ public struct TerminalSnippetPickerPopoverView: View {
         .buttonStyle(.termFlowFlat)
     }
 
+    private func subCategoryIcon(for filter: SnippetSubCategoryFilter) -> String? {
+        switch filter {
+        case .all: return nil
+        case .folder: return "folder"
+        case .ungrouped: return "tray"
+        }
+    }
+
     @ViewBuilder
     private var emptyStateView: some View {
         VStack(spacing: 10) {
@@ -476,9 +642,11 @@ public struct TerminalSnippetPickerPopoverView: View {
             Text(
                 workspace.vault.snippets.isEmpty
                     ? "暂无代码片段"
-                    : (hasMatchesInAllCategories
-                        ? "当前分类无匹配片段"
-                        : (hasMatchesInAllScopes ? "当前终端无适用片段" : "未找到匹配的代码片段"))
+                    : (hasMatchesInCurrentCategory
+                        ? "当前子文件夹无匹配片段"
+                        : (hasMatchesInAllCategories
+                            ? "当前分类无匹配片段"
+                            : (hasMatchesInAllScopes ? "当前终端无适用片段" : "未找到匹配的代码片段")))
             )
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(palette.textSecondary)
@@ -489,15 +657,22 @@ public struct TerminalSnippetPickerPopoverView: View {
                     workspace.destination = .vaults
                     workspace.selectedVaultSection = .snippets
                 }
+            } else if hasMatchesInCurrentCategory {
+                TermFlowSecondaryButton("查看当前分组全部", palette: palette) {
+                    selectedSubCategory = .all
+                    selectedIndex = 0
+                }
             } else if hasMatchesInAllCategories {
                 TermFlowSecondaryButton("在全部分类中查看", palette: palette) {
                     selectedCategory = SnippetPickerFilter.allCategory
+                    selectedSubCategory = .all
                     selectedIndex = 0
                 }
             } else if hasMatchesInAllScopes {
                 TermFlowSecondaryButton("查看全部片段", palette: palette) {
                     showAllScopes = true
                     selectedCategory = SnippetPickerFilter.allCategory
+                    selectedSubCategory = .all
                     selectedIndex = 0
                 }
             }
@@ -556,13 +731,78 @@ private struct SnippetCategoryChipView: View {
     }
 }
 
+// MARK: - Compact Sub-Folder Chip
+
+private struct SnippetSubCategoryChipView: View {
+    let title: String
+    let count: Int
+    let icon: String?
+    let isActive: Bool
+    let palette: AppChromePalette
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(
+                            isActive
+                                ? palette.accent
+                                : (isHovered ? palette.textPrimary : palette.textTertiary)
+                        )
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(
+                        isActive
+                            ? palette.accent
+                            : (isHovered ? palette.textPrimary : palette.textSecondary)
+                    )
+                    .lineLimit(1)
+
+                Text("\(count)")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(
+                        isActive
+                            ? palette.accent.opacity(0.85)
+                            : palette.textTertiary
+                    )
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        isActive
+                            ? palette.accentSoft
+                            : (isHovered ? palette.surfaceHover : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(
+                        isActive ? palette.accent.opacity(0.32) : palette.border.opacity(0.75),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.termFlowFlat)
+        .onHover { isHovered = $0 }
+    }
+}
+
 // MARK: - Snippet Picker Row (Click to Insert Onto Screen)
 
 private struct SnippetPickerRowView: View {
     let snippet: Snippet
     let isDedicated: Bool
     let isOtherScope: Bool
-    let showCategoryBadge: Bool
+    let categoryBadgeText: String?
     let isSelected: Bool
     let isHovered: Bool
     let palette: AppChromePalette
@@ -605,9 +845,9 @@ private struct SnippetPickerRowView: View {
 
                         Spacer(minLength: 4)
 
-                        if showCategoryBadge {
+                        if let categoryBadgeText {
                             TermFlowBadge(
-                                SnippetPickerFilter.normalizedCategory(snippet.category),
+                                categoryBadgeText,
                                 tint: palette.textSecondary
                             )
                         }

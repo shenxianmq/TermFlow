@@ -809,6 +809,7 @@ public struct SnippetsInspectorDrawerView: View {
 
     @State private var searchQuery: String = ""
     @State private var selectedCategory: String = SnippetPickerFilter.allCategory
+    @State private var selectedSubCategory: SnippetSubCategoryFilter = .all
     @State private var showAllScopes: Bool = false
     @State private var isCreatingSnippet: Bool = false
 
@@ -847,10 +848,23 @@ public struct SnippetsInspectorDrawerView: View {
         return SnippetPickerFilter.allCategory
     }
 
+    private var subCategoryOptions: [SnippetSubCategoryOption] {
+        SnippetPickerFilter.subCategories(for: scopedBaseSnippets, in: effectiveCategory)
+    }
+
+    private var effectiveSubCategory: SnippetSubCategoryFilter {
+        guard !subCategoryOptions.isEmpty else { return .all }
+        if subCategoryOptions.contains(where: { $0.filter == selectedSubCategory }) {
+            return selectedSubCategory
+        }
+        return .all
+    }
+
     private var filteredSnippets: [Snippet] {
         SnippetPickerFilter.filter(
             snippets: workspace.vault.snippets,
             category: effectiveCategory,
+            subCategory: effectiveSubCategory,
             query: searchQuery,
             context: activeContext,
             includeAllScopes: showAllScopes
@@ -860,6 +874,8 @@ public struct SnippetsInspectorDrawerView: View {
     public var body: some View {
         let allCategories = categoryOptions
         let currentCategory = effectiveCategory
+        let subCategories = subCategoryOptions
+        let currentSubCategory = effectiveSubCategory
         let snippets = filteredSnippets
 
         VStack(alignment: .leading, spacing: 0) {
@@ -930,13 +946,33 @@ public struct SnippetsInspectorDrawerView: View {
                             isActive: currentCategory == option.name,
                             palette: palette
                         ) {
-                            selectedCategory = option.name
+                            if selectedCategory != option.name {
+                                selectedCategory = option.name
+                                selectedSubCategory = .all
+                            }
                         }
                     }
                 }
                 .padding(.horizontal, 12)
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, subCategories.isEmpty ? 10 : 6)
+
+            if !subCategories.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(subCategories) { option in
+                            drawerSubCategoryPill(
+                                option: option,
+                                isActive: currentSubCategory == option.filter
+                            ) {
+                                selectedSubCategory = option.filter
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .padding(.bottom, 10)
+            }
 
             Rectangle().fill(palette.border).frame(height: 1)
 
@@ -969,8 +1005,15 @@ public struct SnippetsInspectorDrawerView: View {
                         ForEach(snippets) { snippet in
                             let isDedicated = snippet.scope.isDedicated(to: activeContext)
                             let isOtherScope = showAllScopes && !snippet.scope.isApplicable(to: activeContext)
+                            let badgeText: String = {
+                                if currentCategory == SnippetPickerFilter.allCategory {
+                                    return snippet.categoryDisplayPath
+                                }
+                                return snippet.normalizedSubCategory ?? SnippetPickerFilter.normalizedCategory(snippet.category)
+                            }()
                             SnippetDrawerTileView(
                                 snippet: snippet,
+                                badgeText: badgeText,
                                 isDedicated: isDedicated,
                                 isOtherScope: isOtherScope,
                                 palette: palette,
@@ -1037,14 +1080,65 @@ public struct SnippetsInspectorDrawerView: View {
         }
         .background(palette.canvasBg)
         .sheet(isPresented: $isCreatingSnippet) {
+            let prefillCategory = effectiveCategory == SnippetPickerFilter.allCategory ? nil : effectiveCategory
+            let prefillSubCategory: String? = {
+                if case .folder(let name) = effectiveSubCategory {
+                    return name
+                }
+                return nil
+            }()
             SnippetEditorSheet(
                 snippet: nil,
                 initialScope: .dedicated(to: activeContext),
+                initialCategory: prefillCategory,
+                initialSubCategory: prefillSubCategory,
                 workspace: workspace,
                 palette: palette
             )
             .dismissSheetOnOutsideClick()
         }
+    }
+
+    private func drawerSubCategoryPill(
+        option: SnippetSubCategoryOption,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let icon: String? = {
+            switch option.filter {
+            case .all: return nil
+            case .folder: return "folder"
+            case .ungrouped: return "tray"
+            }
+        }()
+        return Button(action: action) {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(isActive ? palette.accent : palette.textTertiary)
+                }
+                Text(option.title)
+                    .font(.system(size: 11, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(isActive ? palette.accent : palette.textSecondary)
+                    .lineLimit(1)
+                Text("\(option.count)")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isActive ? palette.accent.opacity(0.85) : palette.textTertiary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? palette.accentSoft : .clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(isActive ? palette.accent.opacity(0.32) : palette.border.opacity(0.75), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.termFlowFlat)
     }
 
     private func drawerScopeButton(
@@ -1076,6 +1170,7 @@ public struct SnippetsInspectorDrawerView: View {
 
 private struct SnippetDrawerTileView: View {
     let snippet: Snippet
+    let badgeText: String
     let isDedicated: Bool
     let isOtherScope: Bool
     let palette: AppChromePalette
@@ -1099,7 +1194,7 @@ private struct SnippetDrawerTileView: View {
                     TermFlowBadge("其他", tint: palette.textTertiary)
                 }
                 Spacer(minLength: 4)
-                TermFlowBadge(snippet.category, tint: palette.textSecondary)
+                TermFlowBadge(badgeText, tint: palette.textSecondary)
             }
 
             Text(snippet.command)

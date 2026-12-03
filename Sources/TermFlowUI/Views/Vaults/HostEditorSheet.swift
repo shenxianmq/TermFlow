@@ -368,6 +368,7 @@ public struct HostEditorSheet: View {
             return snippet.label.localizedCaseInsensitiveContains(trimmed)
                 || snippet.command.localizedCaseInsensitiveContains(trimmed)
                 || snippet.category.localizedCaseInsensitiveContains(trimmed)
+                || (snippet.normalizedSubCategory?.localizedCaseInsensitiveContains(trimmed) ?? false)
         }
 
         return base.sorted { lhs, rhs in

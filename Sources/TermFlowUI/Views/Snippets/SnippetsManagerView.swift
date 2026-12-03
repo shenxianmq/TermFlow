@@ -15,7 +15,8 @@ public struct SnippetsManagerView: View {
     public let palette: AppChromePalette
 
     @State private var searchQuery: String = ""
-    @State private var selectedCategory: String = "全部"
+    @State private var selectedCategory: String = SnippetPickerFilter.allCategory
+    @State private var selectedSubCategory: SnippetSubCategoryFilter = .all
     @State private var selectedScopeFilter: ScopeFilter = .all
     @State private var isSelectionMode: Bool = false
     @State private var selectedSnippetIds: Set<UUID> = []
@@ -23,8 +24,16 @@ public struct SnippetsManagerView: View {
     @State private var isBatchDeleteConfirmPresented: Bool = false
     @State private var isBatchCategorySheetPresented: Bool = false
     @State private var batchCategoryName: String = ""
+    @State private var batchSubCategoryName: String = ""
+    @State private var isNewSubFolderSheetPresented: Bool = false
+    @State private var newSubFolderName: String = ""
+    @State private var newSubFolderPickedSnippetIds: Set<UUID> = []
+    @State private var renamingSubFolderName: String?
+    @State private var renameSubFolderDraft: String = ""
     @State private var editingSnippet: Snippet?
     @State private var isCreatingSnippet: Bool = false
+    @State private var createInitialCategory: String?
+    @State private var createInitialSubCategory: String?
 
     private var effectiveScopeFilter: ScopeFilter {
         switch selectedScopeFilter {
@@ -75,16 +84,40 @@ public struct SnippetsManagerView: View {
         }
     }
 
-    private var categories: [String] {
-        let unique = Set(scopeFilteredSnippets.map(\.category)).sorted()
-        return ["全部"] + unique
+    private var categoryOptions: [SnippetCategoryOption] {
+        SnippetPickerFilter.categories(for: scopeFilteredSnippets)
+    }
+
+    private var effectiveCategory: String {
+        if categoryOptions.contains(where: { $0.name == selectedCategory }) {
+            return selectedCategory
+        }
+        return SnippetPickerFilter.allCategory
+    }
+
+    private var subCategoryOptions: [SnippetSubCategoryOption] {
+        SnippetPickerFilter.subCategories(for: scopeFilteredSnippets, in: effectiveCategory)
+    }
+
+    private var effectiveSubCategory: SnippetSubCategoryFilter {
+        guard !subCategoryOptions.isEmpty else { return .all }
+        if subCategoryOptions.contains(where: { $0.filter == selectedSubCategory }) {
+            return selectedSubCategory
+        }
+        return .all
+    }
+
+    private var currentCategorySnippets: [Snippet] {
+        guard effectiveCategory != SnippetPickerFilter.allCategory else { return [] }
+        return scopeFilteredSnippets
+            .filter { SnippetPickerFilter.normalizedCategory($0.category) == effectiveCategory }
+            .sorted { lhs, rhs in
+                if lhs.usageCount != rhs.usageCount { return lhs.usageCount > rhs.usageCount }
+                return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
+            }
     }
 
     private var filteredSnippets: [Snippet] {
-        let base = selectedCategory == "全部"
-            ? scopeFilteredSnippets
-            : scopeFilteredSnippets.filter { $0.category == selectedCategory }
-
         let targetContext: SnippetTargetContext? = {
             switch effectiveScopeFilter {
             case .localTerminal: return .local
@@ -93,27 +126,21 @@ public struct SnippetsManagerView: View {
             }
         }()
 
-        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return base.sorted { lhs, rhs in
-                if let ctx = targetContext {
-                    let lDed = lhs.scope.isDedicated(to: ctx)
-                    let rDed = rhs.scope.isDedicated(to: ctx)
-                    if lDed != rDed { return lDed && !rDed }
-                }
-                if lhs.usageCount != rhs.usageCount { return lhs.usageCount > rhs.usageCount }
-                return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
-            }
-        }
-        let matched = SnippetMatcher().match(query: trimmed, in: base, limit: 100).map(\.snippet)
-        guard let ctx = targetContext else { return matched }
-        let dedicated = matched.filter { $0.scope.isDedicated(to: ctx) }
-        let rest = matched.filter { !$0.scope.isDedicated(to: ctx) }
-        return dedicated + rest
+        return SnippetPickerFilter.filter(
+            snippets: scopeFilteredSnippets,
+            category: effectiveCategory,
+            subCategory: effectiveSubCategory,
+            query: searchQuery,
+            context: targetContext,
+            includeAllScopes: true
+        )
     }
 
     public var body: some View {
-        let allCategories = categories
+        let allCategoryOptions = categoryOptions
+        let activeCategory = effectiveCategory
+        let allSubCategoryOptions = subCategoryOptions
+        let activeSubCategory = effectiveSubCategory
         let snippets = filteredSnippets
         let visibleSnippetIds = snippets.map(\.id)
         let activeSelectedIds = selectedSnippetIds.intersection(Set(visibleSnippetIds))
@@ -121,12 +148,16 @@ public struct SnippetsManagerView: View {
             visibleIds: visibleSnippetIds,
             selectedIds: activeSelectedIds
         )
-        let existingCategories = allCategories.filter { $0 != "全部" }
+        let existingCategories = SnippetPickerFilter.categories(for: workspace.vault.snippets)
+            .map(\.name)
+            .filter { $0 != SnippetPickerFilter.allCategory }
         let isShortcutSuspended = workspace.isCommandPalettePresented
             || isCreatingSnippet
             || editingSnippet != nil
             || isBatchCategorySheetPresented
             || isBatchDeleteConfirmPresented
+            || isNewSubFolderSheetPresented
+            || renamingSubFolderName != nil
 
         VStack(alignment: .leading, spacing: 0) {
             // Compact Termius top toolbar
@@ -237,29 +268,109 @@ public struct SnippetsManagerView: View {
                 }
 
                 TermFlowPrimaryButton("新建代码片段", icon: "plus", palette: palette) {
-                    isCreatingSnippet = true
+                    openCreateSnippet(
+                        category: activeCategory == SnippetPickerFilter.allCategory ? nil : activeCategory,
+                        subCategory: {
+                            if case .folder(let name) = activeSubCategory { return name }
+                            return nil
+                        }()
+                    )
                 }
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
             .padding(.bottom, 10)
 
-            // Category filter pills
+            // Primary category filter pills
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(allCategories, id: \.self) { category in
+                    ForEach(allCategoryOptions) { option in
                         TermFlowPillButton(
-                            title: category == "全部" ? "全部 (\(scopeFilteredSnippets.count))" : category,
-                            icon: category == "全部" ? "tray.full" : "tag",
-                            isActive: selectedCategory == category,
+                            title: option.name == SnippetPickerFilter.allCategory
+                                ? "全部 (\(option.count))"
+                                : option.name,
+                            icon: option.name == SnippetPickerFilter.allCategory ? "tray.full" : "tag",
+                            isActive: activeCategory == option.name,
                             palette: palette
                         ) {
-                            selectedCategory = category
+                            if selectedCategory != option.name {
+                                selectedCategory = option.name
+                                selectedSubCategory = .all
+                            }
+                        }
+                    }
+
+                    if activeCategory != SnippetPickerFilter.allCategory && allSubCategoryOptions.isEmpty {
+                        ManagerSubFolderActionButton(
+                            title: "子文件夹",
+                            icon: "folder.badge.plus",
+                            palette: palette
+                        ) {
+                            presentNewSubFolderSheet()
                         }
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+                .padding(.bottom, allSubCategoryOptions.isEmpty ? 12 : 8)
+            }
+
+            // Secondary sub-folder pills (1-level nested under active category)
+            if !allSubCategoryOptions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(allSubCategoryOptions) { option in
+                            ManagerSubFolderPillButton(
+                                title: option.title,
+                                count: option.count,
+                                icon: subFolderIcon(for: option.filter),
+                                isActive: activeSubCategory == option.filter,
+                                palette: palette
+                            ) {
+                                selectedSubCategory = option.filter
+                            }
+                            .contextMenu {
+                                if case .folder(let folderName) = option.filter {
+                                    Button {
+                                        openCreateSnippet(category: activeCategory, subCategory: folderName)
+                                    } label: {
+                                        Label("在此新建代码片段", systemImage: "plus")
+                                    }
+
+                                    Button {
+                                        renameSubFolderDraft = folderName
+                                        renamingSubFolderName = folderName
+                                    } label: {
+                                        Label("重命名子文件夹…", systemImage: "pencil")
+                                    }
+
+                                    Divider()
+
+                                    Button {
+                                        workspace.vault.dissolveSnippetSubCategory(
+                                            inCategory: activeCategory,
+                                            name: folderName
+                                        )
+                                        if selectedSubCategory == .folder(folderName) {
+                                            selectedSubCategory = .all
+                                        }
+                                    } label: {
+                                        Label("移出到上级分组", systemImage: "folder.badge.minus")
+                                    }
+                                }
+                            }
+                        }
+
+                        ManagerSubFolderActionButton(
+                            title: "子文件夹",
+                            icon: "folder.badge.plus",
+                            palette: palette
+                        ) {
+                            presentNewSubFolderSheet()
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 12)
+                }
             }
 
             Rectangle()
@@ -273,8 +384,19 @@ public struct SnippetsManagerView: View {
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(snippets) { snippet in
+                                let categoryBadge: String? = {
+                                    if activeCategory == SnippetPickerFilter.allCategory {
+                                        return snippet.categoryDisplayPath
+                                    }
+                                    if activeSubCategory == .all {
+                                        return snippet.normalizedSubCategory
+                                    }
+                                    return nil
+                                }()
                                 SnippetRowView(
                                     snippet: snippet,
+                                    categoryBadgeText: categoryBadge,
+                                    isSubFolderBadge: activeCategory != SnippetPickerFilter.allCategory && snippet.normalizedSubCategory != nil,
                                     scopeBadgeText: snippet.scope.summaryBadgeText(
                                         hosts: workspace.vault.hosts,
                                         groups: workspace.vault.groups
@@ -322,27 +444,67 @@ public struct SnippetsManagerView: View {
                         }
                     ) {
                         BatchSelectionPillMenu(
-                            title: "更改分类",
-                            icon: "tag",
+                            title: "更改分组",
+                            icon: "folder",
                             isDisabled: activeSelectedIds.isEmpty,
                             palette: palette
                         ) {
                             if !existingCategories.isEmpty {
                                 ForEach(existingCategories, id: \.self) { category in
-                                    Button {
-                                        workspace.vault.updateSnippetsCategory(ids: activeSelectedIds, category: category)
-                                    } label: {
-                                        Label(category, systemImage: "tag")
+                                    let subFolders = SnippetPickerFilter.existingSubCategories(
+                                        for: workspace.vault.snippets,
+                                        in: category
+                                    )
+                                    if subFolders.isEmpty {
+                                        Button {
+                                            workspace.vault.updateSnippetsCategory(
+                                                ids: activeSelectedIds,
+                                                category: category,
+                                                subCategory: nil
+                                            )
+                                        } label: {
+                                            Label(category, systemImage: "tag")
+                                        }
+                                    } else {
+                                        Menu {
+                                            Button {
+                                                workspace.vault.updateSnippetsCategory(
+                                                    ids: activeSelectedIds,
+                                                    category: category,
+                                                    subCategory: nil
+                                                )
+                                            } label: {
+                                                Label("移至「\(category)」根目录", systemImage: "tray")
+                                            }
+                                            Divider()
+                                            ForEach(subFolders, id: \.self) { sub in
+                                                Button {
+                                                    workspace.vault.updateSnippetsCategory(
+                                                        ids: activeSelectedIds,
+                                                        category: category,
+                                                        subCategory: sub
+                                                    )
+                                                } label: {
+                                                    Label(sub, systemImage: "folder")
+                                                }
+                                            }
+                                        } label: {
+                                            Label(category, systemImage: "tag")
+                                        }
                                     }
                                 }
                                 Divider()
                             }
 
                             Button {
-                                batchCategoryName = ""
+                                batchCategoryName = activeCategory == SnippetPickerFilter.allCategory ? "" : activeCategory
+                                batchSubCategoryName = {
+                                    if case .folder(let name) = activeSubCategory { return name }
+                                    return ""
+                                }()
                                 isBatchCategorySheetPresented = true
                             } label: {
-                                Label("新建分类…", systemImage: "plus.circle")
+                                Label("自定义分组 / 子文件夹…", systemImage: "plus.circle")
                             }
                         }
                     }
@@ -385,6 +547,13 @@ public struct SnippetsManagerView: View {
                 anchorId: &selectionAnchorSnippetId
             )
         }
+        .onChange(of: selectedSubCategory) { _, _ in
+            BatchSelectionReducer.reconcile(
+                visibleIds: filteredSnippets.map(\.id),
+                selectedIds: &selectedSnippetIds,
+                anchorId: &selectionAnchorSnippetId
+            )
+        }
         .onChange(of: searchQuery) { _, _ in
             BatchSelectionReducer.reconcile(
                 visibleIds: filteredSnippets.map(\.id),
@@ -393,8 +562,13 @@ public struct SnippetsManagerView: View {
             )
         }
         .onChange(of: workspace.vault.snippets) { _, _ in
-            if selectedCategory != "全部" && !categories.contains(selectedCategory) {
-                selectedCategory = "全部"
+            if selectedCategory != SnippetPickerFilter.allCategory
+                && !categoryOptions.contains(where: { $0.name == selectedCategory }) {
+                selectedCategory = SnippetPickerFilter.allCategory
+                selectedSubCategory = .all
+            } else if selectedSubCategory != .all
+                && !subCategoryOptions.contains(where: { $0.filter == selectedSubCategory }) {
+                selectedSubCategory = .all
             }
             BatchSelectionReducer.reconcile(
                 visibleIds: filteredSnippets.map(\.id),
@@ -417,8 +591,22 @@ public struct SnippetsManagerView: View {
             Text("删除后无法恢复。")
         }
         .sheet(isPresented: $isCreatingSnippet) {
-            SnippetEditorSheet(snippet: nil, workspace: workspace, palette: palette)
-                .dismissSheetOnOutsideClick()
+            SnippetEditorSheet(
+                snippet: nil,
+                initialCategory: createInitialCategory,
+                initialSubCategory: createInitialSubCategory,
+                workspace: workspace,
+                palette: palette,
+                onSaved: { saved in
+                    let savedCategory = SnippetPickerFilter.normalizedCategory(saved.category)
+                    if selectedCategory != SnippetPickerFilter.allCategory && selectedCategory == savedCategory {
+                        if let savedSub = saved.normalizedSubCategory {
+                            selectedSubCategory = .folder(savedSub)
+                        }
+                    }
+                }
+            )
+            .dismissSheetOnOutsideClick()
         }
         .sheet(item: $editingSnippet) { snippet in
             SnippetEditorSheet(snippet: snippet, workspace: workspace, palette: palette)
@@ -426,6 +614,19 @@ public struct SnippetsManagerView: View {
         }
         .sheet(isPresented: $isBatchCategorySheetPresented) {
             batchCategorySheet
+                .dismissSheetOnOutsideClick()
+        }
+        .sheet(isPresented: $isNewSubFolderSheetPresented) {
+            newSubFolderSheet
+                .dismissSheetOnOutsideClick()
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { renamingSubFolderName != nil },
+                set: { if !$0 { renamingSubFolderName = nil } }
+            )
+        ) {
+            renameSubFolderSheet
                 .dismissSheetOnOutsideClick()
         }
     }
@@ -490,10 +691,38 @@ public struct SnippetsManagerView: View {
         }
     }
 
+    private func openCreateSnippet(category: String? = nil, subCategory: String? = nil) {
+        createInitialCategory = category
+        createInitialSubCategory = subCategory
+        isCreatingSnippet = true
+    }
+
+    private func presentNewSubFolderSheet() {
+        newSubFolderName = ""
+        newSubFolderPickedSnippetIds.removeAll()
+        isNewSubFolderSheetPresented = true
+    }
+
+    private func subFolderIcon(for filter: SnippetSubCategoryFilter) -> String? {
+        switch filter {
+        case .all: return nil
+        case .folder: return "folder"
+        case .ungrouped: return "tray"
+        }
+    }
+
     private var batchCategorySheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let existingCategories = SnippetPickerFilter.categories(for: workspace.vault.snippets)
+            .map(\.name)
+            .filter { $0 != SnippetPickerFilter.allCategory }
+        let trimmedCat = batchCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingSubFolders = trimmedCat.isEmpty
+            ? []
+            : SnippetPickerFilter.existingSubCategories(for: workspace.vault.snippets, in: trimmedCat)
+
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("更改所选代码片段分类")
+                Text("更改所选代码片段分组")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(palette.textPrimary)
                 Spacer()
@@ -507,14 +736,73 @@ public struct SnippetsManagerView: View {
 
             Rectangle().fill(palette.border).frame(height: 1)
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 TermFlowSectionCard(palette: palette) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("分类名称")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
-                        TermFlowTextField("如：Docker、Kubernetes、日志排查", text: $batchCategoryName, palette: palette) {
-                            applyBatchCategoryIfValid()
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("分组名称")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(palette.textSecondary)
+                                Spacer()
+                                if !existingCategories.isEmpty {
+                                    Menu {
+                                        ForEach(existingCategories, id: \.self) { cat in
+                                            Button(cat) {
+                                                batchCategoryName = cat
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text("选择已有")
+                                                .font(.system(size: 11, weight: .medium))
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(palette.accent)
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .fixedSize()
+                                }
+                            }
+                            TermFlowTextField("如：Docker、Kubernetes、日志排查", text: $batchCategoryName, palette: palette) {
+                                applyBatchCategoryIfValid()
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("子文件夹（可选，留空移至根目录）")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(palette.textSecondary)
+                                Spacer()
+                                if !existingSubFolders.isEmpty {
+                                    Menu {
+                                        Button("根目录（无子文件夹）") {
+                                            batchSubCategoryName = ""
+                                        }
+                                        Divider()
+                                        ForEach(existingSubFolders, id: \.self) { sub in
+                                            Button(sub) {
+                                                batchSubCategoryName = sub
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text("选择已有")
+                                                .font(.system(size: 11, weight: .medium))
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(palette.accent)
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .fixedSize()
+                                }
+                            }
+                            TermFlowTextField("如：Compose、日志排查", text: $batchSubCategoryName, palette: palette) {
+                                applyBatchCategoryIfValid()
+                            }
                         }
                     }
                 }
@@ -531,16 +819,16 @@ public struct SnippetsManagerView: View {
                 TermFlowPrimaryButton(
                     "应用",
                     palette: palette,
-                    isDisabled: batchCategoryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    isDisabled: trimmedCat.isEmpty
                 ) {
                     applyBatchCategoryIfValid()
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 12)
+            .padding(.vertical, 16)
             .background(palette.chromeBar)
         }
-        .frame(width: 380)
+        .frame(width: 400)
         .background(palette.canvasBg)
         .tint(palette.accent)
         .preferredColorScheme(palette.isDark ? .dark : .light)
@@ -549,12 +837,230 @@ public struct SnippetsManagerView: View {
     private func applyBatchCategoryIfValid() {
         let trimmed = batchCategoryName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let normalizedSub = Snippet.normalizeSubCategory(batchSubCategoryName)
         let visibleSet = Set(filteredSnippets.map(\.id))
         let targets = selectedSnippetIds.intersection(visibleSet)
         if !targets.isEmpty {
-            workspace.vault.updateSnippetsCategory(ids: targets, category: trimmed)
+            workspace.vault.updateSnippetsCategory(
+                ids: targets,
+                category: trimmed,
+                subCategory: normalizedSub
+            )
         }
         isBatchCategorySheetPresented = false
+    }
+
+    private var newSubFolderSheet: some View {
+        let activeCategory = effectiveCategory
+        let candidates = currentCategorySnippets
+        let trimmedName = newSubFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pickedCount = newSubFolderPickedSnippetIds.intersection(Set(candidates.map(\.id))).count
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("在「\(activeCategory)」下新建子文件夹")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Spacer()
+                TermFlowIconButton(icon: "xmark", size: 26, iconSize: 11, palette: palette) {
+                    isNewSubFolderSheetPresented = false
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .background(palette.chromeBar)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 12) {
+                TermFlowSectionCard(palette: palette) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("子文件夹名称")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        TermFlowTextField("如：Compose、日志排查、MySQL", text: $newSubFolderName, palette: palette) {
+                            commitNewSubFolder()
+                        }
+                    }
+                }
+
+                if !candidates.isEmpty {
+                    TermFlowSectionCard(title: "移入当前分组的片段（可选）", palette: palette) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 4) {
+                                ForEach(candidates) { snippet in
+                                    let isPicked = newSubFolderPickedSnippetIds.contains(snippet.id)
+                                    Button {
+                                        if isPicked {
+                                            newSubFolderPickedSnippetIds.remove(snippet.id)
+                                        } else {
+                                            newSubFolderPickedSnippetIds.insert(snippet.id)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            TermFlowSelectionCheckbox(
+                                                isSelected: isPicked,
+                                                isParentHovered: false,
+                                                size: 15,
+                                                palette: palette
+                                            )
+                                            VStack(alignment: .leading, spacing: 1.5) {
+                                                Text(snippet.label)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(palette.textPrimary)
+                                                    .lineLimit(1)
+                                                Text(snippet.command)
+                                                    .font(.system(size: 10.5, design: .monospaced))
+                                                    .foregroundStyle(palette.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer(minLength: 6)
+                                            if let currentSub = snippet.normalizedSubCategory {
+                                                TermFlowBadge(currentSub, tint: palette.textSecondary)
+                                            }
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6)
+                                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .background(
+                                            (isPicked ? palette.accentSoft : palette.inputBg),
+                                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        )
+                                    }
+                                    .buttonStyle(.termFlowFlat)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 180)
+                    }
+                }
+            }
+            .padding(18)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            HStack(spacing: 10) {
+                Spacer()
+                TermFlowSecondaryButton("取消", palette: palette) {
+                    isNewSubFolderSheetPresented = false
+                }
+                TermFlowPrimaryButton(
+                    pickedCount > 0 ? "创建并移入 (\(pickedCount))" : "创建并新建片段",
+                    palette: palette,
+                    isDisabled: trimmedName.isEmpty
+                ) {
+                    commitNewSubFolder()
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(palette.chromeBar)
+        }
+        .frame(width: 440)
+        .background(palette.canvasBg)
+        .tint(palette.accent)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
+    private func commitNewSubFolder() {
+        guard let normalizedSub = Snippet.normalizeSubCategory(newSubFolderName) else { return }
+        let activeCategory = effectiveCategory
+        guard activeCategory != SnippetPickerFilter.allCategory else { return }
+
+        let validIds = Set(currentCategorySnippets.map(\.id))
+        let targets = newSubFolderPickedSnippetIds.intersection(validIds)
+
+        isNewSubFolderSheetPresented = false
+
+        if !targets.isEmpty {
+            workspace.vault.updateSnippetsCategory(
+                ids: targets,
+                category: activeCategory,
+                subCategory: normalizedSub
+            )
+            selectedSubCategory = .folder(normalizedSub)
+        } else {
+            DispatchQueue.main.async {
+                openCreateSnippet(category: activeCategory, subCategory: normalizedSub)
+            }
+        }
+    }
+
+    private var renameSubFolderSheet: some View {
+        let oldName = renamingSubFolderName ?? ""
+        let trimmedNew = renameSubFolderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isValid = !trimmedNew.isEmpty && trimmedNew != oldName
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("重命名子文件夹")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
+                TermFlowIconButton(icon: "xmark", size: 26, iconSize: 11, palette: palette) {
+                    renamingSubFolderName = nil
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .background(palette.chromeBar)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 10) {
+                TermFlowSectionCard(palette: palette) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("新名称")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        TermFlowTextField("输入子文件夹名称", text: $renameSubFolderDraft, palette: palette) {
+                            commitRenameSubFolder()
+                        }
+                    }
+                }
+            }
+            .padding(18)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            HStack(spacing: 10) {
+                Spacer()
+                TermFlowSecondaryButton("取消", palette: palette) {
+                    renamingSubFolderName = nil
+                }
+                TermFlowPrimaryButton(
+                    "保存",
+                    palette: palette,
+                    isDisabled: !isValid
+                ) {
+                    commitRenameSubFolder()
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(palette.chromeBar)
+        }
+        .frame(width: 380)
+        .background(palette.canvasBg)
+        .tint(palette.accent)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
+    private func commitRenameSubFolder() {
+        guard let oldName = renamingSubFolderName,
+              let newName = Snippet.normalizeSubCategory(renameSubFolderDraft),
+              newName != oldName else { return }
+        let activeCategory = effectiveCategory
+        workspace.vault.renameSnippetSubCategory(
+            inCategory: activeCategory,
+            from: oldName,
+            to: newName
+        )
+        if selectedSubCategory == .folder(oldName) {
+            selectedSubCategory = .folder(newName)
+        }
+        renamingSubFolderName = nil
     }
 
     private var emptyState: some View {
@@ -583,7 +1089,13 @@ public struct SnippetsManagerView: View {
                         Task { _ = try? await workspace.loadSampleData() }
                     }
                     TermFlowPrimaryButton("新建代码片段", icon: "plus", palette: palette) {
-                        isCreatingSnippet = true
+                        openCreateSnippet(
+                            category: effectiveCategory == SnippetPickerFilter.allCategory ? nil : effectiveCategory,
+                            subCategory: {
+                                if case .folder(let name) = effectiveSubCategory { return name }
+                                return nil
+                            }()
+                        )
                     }
                 }
                 .padding(.top, 4)
@@ -594,10 +1106,111 @@ public struct SnippetsManagerView: View {
     }
 }
 
+// MARK: - Sub-Folder Pill Controls
+
+private struct ManagerSubFolderPillButton: View {
+    let title: String
+    let count: Int
+    let icon: String?
+    let isActive: Bool
+    let palette: AppChromePalette
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(
+                            isActive
+                                ? palette.accent
+                                : (isHovered ? palette.textPrimary : palette.textTertiary)
+                        )
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                    .foregroundStyle(
+                        isActive
+                            ? palette.accent
+                            : (isHovered ? palette.textPrimary : palette.textSecondary)
+                    )
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(isActive ? palette.accent.opacity(0.85) : palette.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isActive
+                            ? palette.accentSoft
+                            : (isHovered ? palette.surfaceHover : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isActive ? palette.accent.opacity(0.32) : palette.border.opacity(0.8),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.termFlowFlat)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct ManagerSubFolderActionButton: View {
+    let title: String
+    let icon: String
+    let palette: AppChromePalette
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .medium))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isHovered ? palette.accent : palette.textSecondary)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovered ? palette.accentSoft : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isHovered ? palette.accent.opacity(0.35) : palette.border.opacity(0.75),
+                        style: StrokeStyle(lineWidth: 1, dash: [3, 2])
+                    )
+            )
+        }
+        .buttonStyle(.termFlowFlat)
+        .onHover { isHovered = $0 }
+        .help("在当前分组下新建子文件夹")
+    }
+}
+
 // MARK: - Snippet Row
 
 private struct SnippetRowView: View {
     let snippet: Snippet
+    let categoryBadgeText: String?
+    let isSubFolderBadge: Bool
     let scopeBadgeText: String?
     let isUnboundScope: Bool
     let isSelectionMode: Bool
@@ -648,7 +1261,22 @@ private struct SnippetRowView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    TermFlowBadge(snippet.category, tint: palette.accent)
+                    if let categoryBadgeText {
+                        if isSubFolderBadge {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(categoryBadgeText)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(palette.accent)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2.5)
+                            .background(palette.accent.opacity(0.14), in: Capsule())
+                        } else {
+                            TermFlowBadge(categoryBadgeText, tint: palette.accent)
+                        }
+                    }
                     if let scopeBadgeText {
                         TermFlowBadge(
                             scopeBadgeText,
@@ -778,6 +1406,9 @@ private struct SnippetRowView: View {
 public struct SnippetEditorSheet: View {
     let existingSnippet: Snippet?
     let initialScope: SnippetScope
+    let initialCategory: String?
+    let initialSubCategory: String?
+    let onSaved: ((Snippet) -> Void)?
     @ObservedObject var workspace: AppWorkspaceViewModel
     let palette: AppChromePalette
     @Environment(\.dismiss) private var dismiss
@@ -785,6 +1416,7 @@ public struct SnippetEditorSheet: View {
     @State private var label: String = ""
     @State private var command: String = ""
     @State private var category: String = "Docker"
+    @State private var subCategory: String = ""
     @State private var tagsText: String = ""
     @State private var autoExecute: Bool = true
     @State private var scope: SnippetScope = .all
@@ -792,17 +1424,35 @@ public struct SnippetEditorSheet: View {
     public init(
         snippet: Snippet?,
         initialScope: SnippetScope = .all,
+        initialCategory: String? = nil,
+        initialSubCategory: String? = nil,
         workspace: AppWorkspaceViewModel,
-        palette: AppChromePalette
+        palette: AppChromePalette,
+        onSaved: ((Snippet) -> Void)? = nil
     ) {
         self.existingSnippet = snippet
         self.initialScope = initialScope
+        self.initialCategory = initialCategory
+        self.initialSubCategory = initialSubCategory
         self.workspace = workspace
         self.palette = palette
+        self.onSaved = onSaved
     }
 
     private var detectedVariables: [SnippetVariable] {
         SnippetMatcher.extractVariables(from: command)
+    }
+
+    private var existingCategories: [String] {
+        SnippetPickerFilter.categories(for: workspace.vault.snippets)
+            .map(\.name)
+            .filter { $0 != SnippetPickerFilter.allCategory }
+    }
+
+    private var existingSubCategoriesForCurrentCategory: [String] {
+        let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return SnippetPickerFilter.existingSubCategories(for: workspace.vault.snippets, in: trimmed)
     }
 
     public var body: some View {
@@ -843,14 +1493,76 @@ public struct SnippetEditorSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     TermFlowSectionCard(title: "基本信息", palette: palette) {
+                        labeledField("名称") {
+                            TermFlowTextField("查看 Docker 实时日志", text: $label, palette: palette)
+                        }
+
                         HStack(spacing: 12) {
-                            labeledField("名称") {
-                                TermFlowTextField("查看 Docker 实时日志", text: $label, palette: palette)
-                            }
-                            labeledField("分类") {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text("分组")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Spacer()
+                                    if !existingCategories.isEmpty {
+                                        Menu {
+                                            ForEach(existingCategories, id: \.self) { cat in
+                                                Button(cat) {
+                                                    if category != cat {
+                                                        category = cat
+                                                    }
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 3) {
+                                                Text("已有分组")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                Image(systemName: "chevron.down")
+                                                    .font(.system(size: 8, weight: .semibold))
+                                            }
+                                            .foregroundStyle(palette.accent)
+                                        }
+                                        .menuStyle(.borderlessButton)
+                                        .fixedSize()
+                                    }
+                                }
                                 TermFlowTextField("Docker", text: $category, palette: palette)
                             }
-                            .frame(width: 150)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text("子文件夹（可选）")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(palette.textSecondary)
+                                    Spacer()
+                                    if !existingSubCategoriesForCurrentCategory.isEmpty {
+                                        Menu {
+                                            Button("无（放分组根目录）") {
+                                                subCategory = ""
+                                            }
+                                            Divider()
+                                            ForEach(existingSubCategoriesForCurrentCategory, id: \.self) { sub in
+                                                Button(sub) {
+                                                    subCategory = sub
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 3) {
+                                                Text("已有子文件夹")
+                                                    .font(.system(size: 10.5, weight: .medium))
+                                                Image(systemName: "chevron.down")
+                                                    .font(.system(size: 8, weight: .semibold))
+                                            }
+                                            .foregroundStyle(palette.accent)
+                                        }
+                                        .menuStyle(.borderlessButton)
+                                        .fixedSize()
+                                    }
+                                }
+                                TermFlowTextField("如：Compose、日志排查", text: $subCategory, palette: palette)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         labeledField("标签（逗号分隔）") {
@@ -921,7 +1633,7 @@ public struct SnippetEditorSheet: View {
             .padding(.vertical, 16)
             .background(palette.chromeBar)
         }
-        .frame(width: 560, height: 600)
+        .frame(width: 560, height: 640)
         .background(palette.canvasBg)
         .tint(palette.accent)
         .preferredColorScheme(palette.isDark ? .dark : .light)
@@ -930,11 +1642,18 @@ public struct SnippetEditorSheet: View {
                 label = existing.label
                 command = existing.command
                 category = existing.category
+                subCategory = existing.normalizedSubCategory ?? ""
                 tagsText = existing.tags.joined(separator: ", ")
                 autoExecute = existing.autoExecute
                 scope = existing.scope
             } else {
                 scope = initialScope
+                if let initialCategory, !initialCategory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    category = initialCategory
+                }
+                if let initialSubCategory = Snippet.normalizeSubCategory(initialSubCategory) {
+                    subCategory = initialSubCategory
+                }
             }
         }
     }
@@ -962,7 +1681,8 @@ public struct SnippetEditorSheet: View {
             id: existingSnippet?.id ?? UUID(),
             label: trimmedLabel.isEmpty ? trimmedCmd : trimmedLabel,
             command: trimmedCmd,
-            category: category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "通用" : category.trimmingCharacters(in: .whitespacesAndNewlines),
+            category: Snippet.normalizeCategory(category),
+            subCategory: Snippet.normalizeSubCategory(subCategory),
             tags: tags,
             autoExecute: autoExecute,
             scope: scope,
@@ -972,6 +1692,7 @@ public struct SnippetEditorSheet: View {
             updatedAt: Date()
         )
         workspace.vault.upsertSnippet(snippet)
+        onSaved?(snippet)
         dismiss()
     }
 }

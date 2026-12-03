@@ -391,4 +391,97 @@ final class TerminalClipboardAndSnippetPickerTests: XCTestCase {
             }
         }
     }
+
+    func testSnippetPickerFilterSubCategoriesAndSearch() throws {
+        let composeUp = Snippet(
+            label: "启动服务",
+            command: "docker compose up -d",
+            category: "Docker",
+            subCategory: "Compose",
+            usageCount: 10
+        )
+        let composeLogs = Snippet(
+            label: "查看编排日志",
+            command: "docker compose logs -f",
+            category: "Docker",
+            subCategory: "Compose",
+            usageCount: 4
+        )
+        let imageClean = Snippet(
+            label: "清理悬空镜像",
+            command: "docker image prune -f",
+            category: "Docker",
+            subCategory: "清理",
+            usageCount: 2
+        )
+        let dockerDirect = Snippet(
+            label: "容器列表",
+            command: "docker ps -a",
+            category: "Docker",
+            subCategory: nil,
+            usageCount: 8
+        )
+        let sysOnly = Snippet(
+            label: "磁盘空间",
+            command: "df -h",
+            category: "System",
+            subCategory: nil,
+            usageCount: 6
+        )
+        let all = [composeUp, composeLogs, imageClean, dockerDirect, sysOnly]
+
+        // "全部" and categories without sub-folders return no secondary options
+        XCTAssertTrue(SnippetPickerFilter.subCategories(for: all, in: "全部").isEmpty)
+        XCTAssertTrue(SnippetPickerFilter.subCategories(for: all, in: "System").isEmpty)
+
+        // Category with sub-folders returns All + locale-sorted folders + Ungrouped (when direct snippets exist)
+        let dockerSubs = SnippetPickerFilter.subCategories(for: all, in: "Docker")
+        let expectedMiddle = ["Compose", "清理"].sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        XCTAssertEqual(dockerSubs.first?.filter, .all)
+        XCTAssertEqual(dockerSubs.first?.count, 4)
+        XCTAssertEqual(dockerSubs.last?.filter, .ungrouped)
+        XCTAssertEqual(dockerSubs.last?.count, 1)
+        let middleOptions = Array(dockerSubs.dropFirst().dropLast())
+        XCTAssertEqual(middleOptions.map(\.filter), expectedMiddle.map { .folder($0) })
+        let countsByFilter = Dictionary(uniqueKeysWithValues: middleOptions.map { ($0.filter, $0.count) })
+        XCTAssertEqual(countsByFilter[.folder("Compose")], 2)
+        XCTAssertEqual(countsByFilter[.folder("清理")], 1)
+
+        // Filtering by specific sub-folder isolates its snippets
+        let composeOnly = SnippetPickerFilter.filter(
+            snippets: all,
+            category: "Docker",
+            subCategory: .folder("Compose"),
+            query: ""
+        )
+        XCTAssertEqual(composeOnly.map(\.id), [composeUp.id, composeLogs.id])
+
+        // Filtering by .ungrouped returns only direct snippets under Docker
+        let directOnly = SnippetPickerFilter.filter(
+            snippets: all,
+            category: "Docker",
+            subCategory: .ungrouped,
+            query: ""
+        )
+        XCTAssertEqual(directOnly.map(\.id), [dockerDirect.id])
+
+        // Searching by sub-folder name finds matching snippets in parent and global views
+        let bySubName = SnippetPickerFilter.filter(
+            snippets: all,
+            category: "全部",
+            subCategory: .all,
+            query: "清理"
+        )
+        XCTAssertEqual(bySubName.map(\.id), [imageClean.id])
+
+        // Command palette shows full category path and matches sub-folder name
+        let (workspace, tempDir) = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        workspace.vault.upsertSnippet(composeUp)
+        workspace.vault.upsertSnippet(imageClean)
+
+        let paletteHits = workspace.searchCommandPalette(query: "清理")
+        let matchedItem = try XCTUnwrap(paletteHits.first { $0.id == "snippet.\(imageClean.id.uuidString)" })
+        XCTAssertTrue(matchedItem.subtitle.contains("Docker / 清理"))
+    }
 }
