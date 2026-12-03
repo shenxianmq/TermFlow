@@ -1,0 +1,66 @@
+{
+  "buildConfiguration" : "release",
+  "generatedAt" : "2026-12-03T15:59:11Z",
+  "iterationsPerQuery" : 25,
+  "overallMaxMs" : 0.554,
+  "overallMeanMs" : 0.235,
+  "overallP50Ms" : 0.23,
+  "overallP95Ms" : 0.271,
+  "passed" : true,
+  "perQuery" : [
+    {
+      "iterations" : 25,
+      "matchCount" : 8,
+      "maxMs" : 0.494,
+      "meanMs" : 0.251,
+      "p50Ms" : 0.232,
+      "p95Ms" : 0.38,
+      "query" : "pu"
+    },
+    {
+      "iterations" : 25,
+      "matchCount" : 8,
+      "maxMs" : 0.229,
+      "meanMs" : 0.203,
+      "p50Ms" : 0.2,
+      "p95Ms" : 0.211,
+      "query" : "dock"
+    },
+    {
+      "iterations" : 25,
+      "matchCount" : 8,
+      "maxMs" : 0.284,
+      "meanMs" : 0.245,
+      "p50Ms" : 0.241,
+      "p95Ms" : 0.268,
+      "query" : "gitp"
+    },
+    {
+      "iterations" : 25,
+      "matchCount" : 1,
+      "maxMs" : 0.554,
+      "meanMs" : 0.246,
+      "p50Ms" : 0.227,
+      "p95Ms" : 0.348,
+      "query" : "id_rsa"
+    },
+    {
+      "iterations" : 25,
+      "matchCount" : 8,
+      "maxMs" : 0.271,
+      "meanMs" : 0.234,
+      "p50Ms" : 0.23,
+      "p95Ms" : 0.245,
+      "query" : "sync"
+    }
+  ],
+  "queries" : [
+    "pu",
+    "dock",
+    "gitp",
+    "id_rsa",
+    "sync"
+  ],
+  "snippetCount" : 5000,
+  "thresholdP95Ms" : 5
+}

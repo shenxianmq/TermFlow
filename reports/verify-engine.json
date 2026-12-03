@@ -1,0 +1,49 @@
+{
+  "module": "TermFlowEngine",
+  "verdict": "PASS",
+  "round": 2,
+  "timestamp": "2026-12-01T10:31:10Z",
+  "checks": [
+    {
+      "name": "TermFlowEngineTests_isolated_harness",
+      "status": "PASS",
+      "details": "All 10/10 tests in TermFlowEngineTests passed in 4.788s (0 failures, 0 warnings) in an isolated /tmp Swift 6 harness against scripts/ephemeral-sshd-fixture.sh."
+    },
+    {
+      "name": "port_forward_occupied_local_port_round2",
+      "status": "PASS",
+      "details": "Verified fixed: pre-spawn local port availability check (isTCPPortReachable + isLocalPortAvailableToBind without SO_REUSEPORT) + 150ms post-reachability stabilization window. Starting -L tunnel on an occupied port cleanly returns .failed(\"Local port <port> is already in use\"), matches status(for:), and leaks zero ssh processes."
+    },
+    {
+      "name": "ssh_launch_builder_injection_and_ipv6_round2",
+      "status": "PASS",
+      "details": "Verified fixed: leading '-', whitespace, and control chars (\\r, \\n, \\0) rejected in hostname, username, jumpHost.hostname, jumpHost.username, and extraSSHOptions keys/values; '--' inserted before user@hostname target; IPv6 jumpHost bracketed as ops@[::1]:2222."
+    },
+    {
+      "name": "ssh_launch_builder_askpass_and_controlpath",
+      "status": "PASS",
+      "details": "Passwords/passphrases never appear in SSH/SFTP argv; askpass dir/script 0700 and secret 0600; /bin/cat avoids shell evaluation; cleanup(_:) zero-overwrites and handles missing paths; ControlPath stays <= 88 bytes (< 104-byte macOS sun_path limit)."
+    },
+    {
+      "name": "sftp_client_leading_space_and_maxBytes_precheck_round2",
+      "status": "PASS",
+      "details": "Verified fixed against real ephemeral sshd: leading-space filename (\" leading_space.txt\") uploads, preserves exact name in listDirectory, and downloads cleanly via entry.fullPath; readTextFile pre-checks remote size via ls -la and on-disk size before Data(contentsOf:), throwing fileTooLarge(limit:); non-existent paths, empty dir, quotes/unicode/spaces, $()/backtick/newline safety, and default ControlMaster=auto all pass."
+    },
+    {
+      "name": "ssh_key_generator_passphrase_via_pty_round2",
+      "status": "PASS",
+      "details": "Verified fixed: non-empty passphrase is fed interactively via PTYSessionController (never in ssh-keygen argv). Independently verified generated Ed25519 key rejects wrong passphrase and unlocks with exact passphrase via ssh-keygen -y."
+    },
+    {
+      "name": "port_forward_stopAll_and_pty_stress",
+      "status": "PASS",
+      "details": "stopAll() terminates all tunnels with zero orphan ssh processes; PTY handles 128KB rapid burst (exit 0) without deadlock and terminates stubborn processes cleanly with zero zombies."
+    },
+    {
+      "name": "ssh_dir_read_only_safety",
+      "status": "PASS",
+      "details": "Before/after ls -laT ~/.ssh diff confirmed every file and directory inside ~/.ssh remained completely untouched; isolated /tmp harness cleaned up with zero leftover processes."
+    }
+  ],
+  "defects": []
+}

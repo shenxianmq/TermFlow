@@ -1,0 +1,9 @@
+.build/
+.build-*/
+.swiftpm/
+dist/
+TermFlow.app/
+Packaging/TermFlow.icns
+.DS_Store
+.codex/
+reports/screenshots/

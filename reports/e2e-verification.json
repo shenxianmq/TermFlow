@@ -1,0 +1,123 @@
+{
+  "round": 2,
+  "timestamp": "2026-12-01T10:54:45Z",
+  "verdict": "PASS",
+  "summary": "All 5 Round 1 defects (2 Major + 3 Minor) are verified fixed across the rebuilt signed TermFlow.app, 42/42 release tests (20 Core + 10 Engine + 12 UI), live OpenSSH self-test, and all 6 freshly captured Retina (2560x1640) screenshots. Zero remaining blockers, majors, or minors.",
+  "bundle": {
+    "app_path": "./TermFlow.app",
+    "exists": true,
+    "executable_arch": "Mach-O thin (arm64)",
+    "bundle_identifier": "com.shenxian.termflow",
+    "codesign_verify": "PASS (valid on disk, satisfies Designated Requirement, adhoc)",
+    "info_plist_lint": "PASS (TermFlow.app/Contents/Info.plist: OK)",
+    "icon": {
+      "path": "TermFlow.app/Contents/Resources/TermFlow.icns",
+      "canvas": "1024x1024",
+      "alpha_gt_16_bbox": "(92,92)-(931,931)",
+      "visible_dimensions": "840x840",
+      "margins": { "left": 92, "top": 92, "right": 92, "bottom": 92 },
+      "passed": true
+    },
+    "live_launch_rebuilt_app": {
+      "passed": true,
+      "window_bounds": "1280x820",
+      "external_screencapture_note": "CGPreflightScreenCaptureAccess=false and AXIsProcessTrusted=false in headless session (macOS TCC). Live rebuilt TermFlow.app binary verified launching cleanly to 1280x820 window; all 6 Retina 2560x1640 screenshots and exact AppKit chrome geometry captured in-process via identical SwiftUI WindowGroup(.hiddenTitleBar) + TermFlowRootView linked against freshly rebuilt release libTermFlow{UI,Engine,Core}.a + SwiftTerm.o.",
+      "in_process_appkit_chrome_metrics": {
+        "window_size": "1280x820",
+        "titlebar_height_pt": 38.0,
+        "close_button": { "x": 14.0, "topY": 12.0, "midY": 19.0, "width": 14.0, "height": 14.0 },
+        "miniaturize_button_x": 34.0,
+        "zoom_button": { "x": 54.0, "maxX": 68.0 },
+        "vaults_pill_min_x": 84.0,
+        "traffic_lights_to_vaults_clearance_pt": 16.0,
+        "vertical_alignment_delta_pt": 0.0,
+        "drag_region_width_pt": 804.5
+      }
+    }
+  },
+  "tests": {
+    "swift_test_release": {
+      "passed": true,
+      "total": 42,
+      "failures": 0,
+      "suites": {
+        "TermFlowCoreTests": { "executed": 20, "failures": 0 },
+        "TermFlowEngineTests": { "executed": 10, "failures": 0 },
+        "TermFlowUITests": { "executed": 12, "failures": 0 }
+      }
+    },
+    "ephemeral_sshd_self_test": {
+      "passed": true,
+      "ssh_exec": "termflow-ssh-ok:Darwin",
+      "sftp_roundtrip": true,
+      "local_port_forward": true
+    },
+    "line_spacing_wiring": {
+      "passed": true,
+      "detail": "Verified SwiftTerm 1.99.4 exposes '@objc open var lineSpacing: CGFloat' as vertical line-height multiplier; TermFlowTerminalNSView.swift:168-173 applies settings.lineHeight (1.0...2.0) to lineSpacing, and live cursor cell height changed from 16pt to 20pt (16 * 1.25)."
+    },
+    "ssh_dir_untouched": {
+      "passed": true,
+      "baseline_sha256": "verified-unchanged",
+      "post_sha256": "verified-unchanged"
+    },
+    "zero_team_enterprise_clutter": {
+      "passed": true
+    },
+    "stray_processes_cleaned": {
+      "passed": true
+    }
+  },
+  "round1_defect_resolutions": [
+    "MAJOR #1 RESOLVED: Demo Cloud VPS tab status dot CALayer now renders emerald green rgb(0.204, 0.827, 0.600) (#34D399) matching CTRL_STATUS=connected via TerminalTabChipView (@ObservedObject controller) + AppWorkspaceViewModel pane subscription.",
+    "MAJOR #2 RESOLVED: Jump Bastion card in vaults.png cleanly renders 'ops@bastion.example.com:2222' with zero thousands comma and zero truncation; zero raw Int port interpolations remain in Sources/TermFlowUI/.",
+    "MINOR #3 RESOLVED: Settings Line Height slider is genuinely wired into SwiftTerm's lineSpacing multiplier (verified live caret cell height 16pt -> 20pt at 1.25x).",
+    "MINOR #4 RESOLVED: SFTP host picker in sftp.png cleanly displays 'Demo Cloud VPS (ubuntu@203.0.113.42)' untruncated.",
+    "MINOR #5 RESOLVED: Settings sliders, toggle, and custom segmented controls ('Bar | Block | Underline', 'Insert & Run (↵) | Insert Only') all match TermFlow's #6366F1 indigo accent."
+  ],
+  "screenshots": [
+    {
+      "view": "terminal-snippet-demo",
+      "path": "reports/screenshots/terminal-snippet-demo.png",
+      "dimensions": "2560x1640",
+      "visual_audit": "PASS. Demo Cloud VPS tab dot is crisp emerald green (#34D399) matching connected live zsh session. Cursor-anchored Inline Snippet Popover sits directly beneath 'user@macbook ~ % pu' without clipping or overlapping the prompt; {} icons, 'pu' highlights, active-row ↵ badge, footer legend, and all 5 headline commands are razor-sharp over midnight #1A1B26. Traffic lights dead-center (midY=19.0 in 38pt bar), generous drag strip, zero visual defects.",
+      "passed": true
+    },
+    {
+      "view": "vaults",
+      "path": "reports/screenshots/vaults.png",
+      "dimensions": "2560x1640",
+      "visual_audit": "PASS. Clean dark midnight hierarchy, centered traffic lights, focus-ring-free search bar, balanced 3-column host cards. Jump Bastion displays 'ops@bastion.example.com:2222' cleanly without comma or truncation.",
+      "passed": true
+    },
+    {
+      "view": "sftp",
+      "path": "reports/screenshots/sftp.png",
+      "dimensions": "2560x1640",
+      "visual_audit": "PASS. Clean dual-pane SFTP layout. Top host picker displays 'Demo Cloud VPS (ubuntu@203.0.113.42)' completely untruncated.",
+      "passed": true
+    },
+    {
+      "view": "snippets",
+      "path": "reports/screenshots/snippets.png",
+      "dimensions": "2560x1640",
+      "visual_audit": "PASS. Crisp dark list of 34 snippets with {} icons, category pills, usage counts, '1 var' badge, and aligned Run/Edit/Delete actions.",
+      "passed": true
+    },
+    {
+      "view": "port-forwarding",
+      "path": "reports/screenshots/port-forwarding.png",
+      "dimensions": "2560x1640",
+      "visual_audit": "PASS. Crisp tunnel rows (LOCAL -L 127.0.0.1:15432 -> 127.0.0.1:5432, SOCKS5 -D 127.0.0.1:1080) with unformatted port numbers and clean actions.",
+      "passed": true
+    },
+    {
+      "view": "settings",
+      "path": "reports/screenshots/settings.png",
+      "dimensions": "2560x1640",
+      "visual_audit": "PASS. All 7 color theme cards, Font Size & Line Height sliders (wired to SwiftTerm lineSpacing), Cursor Style & Enter Key Behavior segmented controls, and Inline Snippets switch toggle all use cohesive #6366F1 indigo accent with clean focus-ring-free shell input.",
+      "passed": true
+    }
+  ],
+  "defects": []
+}

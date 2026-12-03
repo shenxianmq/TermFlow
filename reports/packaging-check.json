@@ -1,0 +1,36 @@
+{
+  "timestamp": "2026-12-02T03:20:05.834623+00:00",
+  "icon": {
+    "icns_path": "Packaging/TermFlow.icns",
+    "canvas": "1024x1024",
+    "visible_alpha_gt_16": "840x840",
+    "visible_width": 840,
+    "visible_height": 840,
+    "inset": {
+      "left": 92,
+      "top": 92,
+      "right": 92,
+      "bottom": 92
+    },
+    "within_standard_825_to_860": true
+  },
+  "ephemeral_sshd_self_test": {
+    "status": "passed",
+    "sshd_port": 61102,
+    "ssh_exec": {
+      "passed": true,
+      "output": "termflow-ssh-ok:Darwin"
+    },
+    "sftp_roundtrip": {
+      "passed": true,
+      "bytes_verified": true,
+      "ls_verified": true
+    },
+    "local_port_forward": {
+      "passed": true,
+      "http_port": 61106,
+      "forwarded_port": 61107
+    },
+    "ssh_dir_untouched": true
+  }
+}

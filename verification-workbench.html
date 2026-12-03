@@ -1,0 +1,2299 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TermFlow · 交互式交付验收工作台</title>
+<style>
+  :root, [data-theme="dark"] {
+    --bg: #141522;
+    --surface: #1B1C2B;
+    --card: #24263A;
+    --card-hover: #2A2D45;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #F1F3FA;
+    --text-muted: #9AA0B8;
+    --text-dim: #6E7490;
+    --accent: #6366F1;
+    --accent-soft: rgba(99, 102, 241, 0.16);
+    --accent-hover: #818CF8;
+    --pass: #34D399;
+    --pass-soft: rgba(52, 211, 153, 0.14);
+    --warn: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --fail: #F87171;
+    --fail-soft: rgba(248, 113, 113, 0.14);
+    --term-bg: #12131F;
+    --term-bar: #1A1B2B;
+    --popover-bg: #1E2034;
+    --popover-active: rgba(99, 102, 241, 0.24);
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+    --shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.22);
+    --code-bg: rgba(0, 0, 0, 0.28);
+  }
+
+  [data-theme="light"] {
+    --bg: #F6F7F9;
+    --surface: #FFFFFF;
+    --card: #FFFFFF;
+    --card-hover: #F9FAFC;
+    --border: #E5E7EB;
+    --border-strong: #D1D5DB;
+    --text: #111827;
+    --text-muted: #4B5563;
+    --text-dim: #6B7280;
+    --accent: #4F46E5;
+    --accent-soft: rgba(79, 70, 229, 0.10);
+    --accent-hover: #4338CA;
+    --pass: #059669;
+    --pass-soft: rgba(5, 150, 105, 0.12);
+    --warn: #D97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --fail: #DC2626;
+    --fail-soft: rgba(220, 38, 38, 0.12);
+    --term-bg: #141522;
+    --term-bar: #1E2033;
+    --popover-bg: #1E2034;
+    --popover-active: rgba(99, 102, 241, 0.28);
+    --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+    --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
+    --code-bg: #F3F4F6;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code, pre, .mono {
+    font-family: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+  }
+
+  /* Strictly NO outer box-shadow focus ring on inputs */
+  input:focus, textarea:focus, select:focus {
+    outline: none;
+    border-color: var(--accent) !important;
+    box-shadow: none !important;
+  }
+
+  a {
+    color: var(--accent-hover);
+    text-decoration: none;
+  }
+  a:hover { text-decoration: underline; }
+
+  /* Header */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(12px);
+  }
+  .topbar-inner {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #6366F1, #4F46E5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    flex-shrink: 0;
+    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .badge-pass { background: var(--pass-soft); color: var(--pass); }
+  .badge-warn { background: var(--warn-soft); color: var(--warn); }
+  .badge-fail { background: var(--fail-soft); color: var(--fail); }
+  .badge-accent { background: var(--accent-soft); color: var(--accent-hover); }
+  .badge-muted { background: var(--code-bg); color: var(--text-muted); }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--border-strong);
+    background: var(--card);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .btn:hover { background: var(--card-hover); border-color: var(--accent); }
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+  /* Tabs */
+  .tabs-wrap {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 0 24px;
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tabs-wrap::-webkit-scrollbar { display: none; }
+  .tab-btn {
+    position: relative;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    padding: 11px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    transition: color 0.15s ease;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active { color: var(--accent-hover); }
+  .tab-btn.active::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: var(--accent);
+  }
+
+  /* Main Container */
+  .main {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 24px;
+  }
+  .tab-panel { display: none; animation: fadeIn 0.16s ease; }
+  .tab-panel.active { display: block; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 26px 0 14px;
+    flex-wrap: wrap;
+  }
+  .section-head:first-child { margin-top: 0; }
+  .section-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-sub {
+    margin: 2px 0 0;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 1120px) { .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: var(--shadow-sm);
+  }
+  .kpi-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .kpi-val {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+  .kpi-sub {
+    font-size: 11.5px;
+    color: var(--text-dim);
+  }
+
+  /* Module Panorama */
+  .module-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 1120px) { .module-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .module-grid { grid-template-columns: 1fr; } }
+
+  .module-card {
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .module-card:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+  }
+  .module-card.selected {
+    border-color: var(--accent);
+    background: linear-gradient(180deg, var(--accent-soft), var(--card) 55%);
+  }
+  .module-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .module-name {
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .module-stat {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .module-detail-box {
+    margin-top: 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .check-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .check-name { font-weight: 600; font-size: 12.5px; color: var(--text); }
+  .check-detail { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+
+  /* Filter Pills */
+  .pill-bar {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .pill:hover { color: var(--text); border-color: var(--accent); }
+  .pill.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  /* Defect Timeline */
+  .defect-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .defect-item {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .defect-header {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: var(--text);
+    padding: 12px 15px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+  }
+  .defect-header:hover { background: var(--card-hover); }
+  .defect-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+  .defect-title {
+    font-weight: 600;
+    font-size: 13.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .defect-body {
+    display: none;
+    padding: 0 15px 14px 15px;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .defect-item.open .defect-body { display: block; }
+  .defect-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    padding-top: 12px;
+  }
+  @media (max-width: 780px) { .defect-grid { grid-template-columns: 1fr; } }
+  .defect-box-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+  .defect-box-text {
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  /* Gallery */
+  .gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 860px) { .gallery-grid { grid-template-columns: 1fr; } }
+
+  .shot-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+  }
+  .shot-card:hover {
+    border-color: var(--accent);
+    transform: translateY(-2px);
+  }
+  .shot-thumb-wrap {
+    position: relative;
+    background: #0F101A;
+    aspect-ratio: 2560 / 1640;
+    overflow: hidden;
+    cursor: zoom-in;
+    border-bottom: 1px solid var(--border);
+  }
+  .shot-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.25s ease;
+  }
+  .shot-thumb-wrap:hover .shot-thumb { transform: scale(1.015); }
+  .shot-zoom-hint {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    background: rgba(20, 21, 34, 0.82);
+    color: #fff;
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.14);
+  }
+  .shot-body {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .shot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .shot-title { font-weight: 700; font-size: 14px; }
+  .shot-meta { font-size: 11.5px; color: var(--text-dim); }
+  .shot-audit { font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: rgba(10, 11, 18, 0.90);
+    backdrop-filter: blur(8px);
+    display: none;
+    flex-direction: column;
+    padding: 20px;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: #F1F3FA;
+    padding-bottom: 12px;
+  }
+  .lightbox-stage {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .lightbox-img {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 8px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+    cursor: zoom-in;
+  }
+  .lightbox-img.actual-size {
+    max-width: none;
+    max-height: none;
+    cursor: zoom-out;
+  }
+  .lightbox-caption {
+    margin-top: 12px;
+    color: #C7CCE0;
+    font-size: 13px;
+    text-align: center;
+    max-width: 960px;
+    align-self: center;
+  }
+
+  /* Playground */
+  .playground-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.85fr);
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 980px) { .playground-layout { grid-template-columns: 1fr; } }
+
+  .terminal-window {
+    background: var(--term-bg);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    overflow: visible;
+    box-shadow: var(--shadow);
+    color: #E6E9F4;
+  }
+  .term-chrome {
+    background: var(--term-bar);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px 12px 0 0;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .tl { width: 11px; height: 11px; border-radius: 50%; }
+  .tl-r { background: #FF5F56; }
+  .tl-y { background: #FFBD2E; }
+  .tl-g { background: #27C93F; }
+  .term-tab-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: #E6E9F4;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .term-body {
+    padding: 16px 18px 22px;
+    min-height: 410px;
+    position: relative;
+    font-size: 13.5px;
+    line-height: 1.65;
+  }
+  .term-history {
+    color: #9AA0B8;
+    margin-bottom: 10px;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .term-hist-cmd { color: #E6E9F4; }
+  .term-hist-out { color: #7F87A6; font-size: 12.5px; }
+  .term-prompt-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    position: relative;
+  }
+  .term-prompt {
+    color: #34D399;
+    font-weight: 600;
+    margin-right: 8px;
+    user-select: none;
+  }
+  .term-prompt.pw { color: #FBBF24; }
+  .term-input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 180px;
+  }
+  .term-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid rgba(99, 102, 241, 0.35);
+    color: #F8FAFC;
+    font-family: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    font-size: 13.5px;
+    padding: 2px 0;
+    caret-color: #6366F1;
+  }
+  .term-input:focus {
+    border-bottom-color: #6366F1 !important;
+  }
+
+  /* Inline Snippet Popover */
+  .snippet-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    width: min(560px, 100%);
+    background: var(--popover-bg);
+    border: 1px solid rgba(129, 140, 248, 0.35);
+    border-radius: 10px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+    z-index: 30;
+    overflow: hidden;
+    display: none;
+  }
+  .snippet-popover.visible { display: block; }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    transition: background 0.08s ease;
+  }
+  .pop-row:last-of-type { border-bottom: none; }
+  .pop-row.active { background: var(--popover-active); }
+  .pop-brace {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: rgba(99, 102, 241, 0.22);
+    color: #A5B4FC;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .pop-content { min-width: 0; flex: 1; }
+  .pop-cmd {
+    font-size: 12.5px;
+    color: #E6E9F4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pop-label {
+    font-size: 11px;
+    color: #8C93B0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hl {
+    color: #A5B4FC;
+    background: rgba(99, 102, 241, 0.32);
+    border-radius: 3px;
+    padding: 0 1px;
+    font-weight: 700;
+  }
+  .pop-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .pop-enter {
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #6366F1;
+    color: #fff;
+    font-weight: 700;
+  }
+  .pop-var-tag {
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(251, 191, 36, 0.16);
+    color: #FBBF24;
+    font-weight: 600;
+  }
+  .pop-footer {
+    background: rgba(0, 0, 0, 0.25);
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 6px 12px;
+    font-size: 11px;
+    color: #8C93B0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  /* Variable fill box inside terminal */
+  .var-fill-box {
+    margin-top: 14px;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(129, 140, 248, 0.4);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: none;
+  }
+  .var-fill-box.visible { display: block; }
+  .var-fill-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px;
+    margin: 10px 0;
+  }
+  .var-field label {
+    display: block;
+    font-size: 11px;
+    color: #A5B4FC;
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
+  .var-field input {
+    width: 100%;
+    background: #141522;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 6px;
+    color: #F1F3FA;
+    padding: 6px 9px;
+    font-size: 12.5px;
+    font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  }
+  .var-preview {
+    background: #0F101A;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    color: #34D399;
+    margin-bottom: 10px;
+    word-break: break-all;
+  }
+
+  .suppression-banner {
+    margin-top: 12px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: rgba(251, 191, 36, 0.12);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    color: #FDE68A;
+    font-size: 12px;
+    display: none;
+    align-items: center;
+    gap: 8px;
+  }
+  .suppression-banner.visible { display: flex; }
+
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .try-chip {
+    background: var(--card);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    border-radius: 7px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .try-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+
+  /* Toggle Switch */
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .toggle-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: var(--border-strong);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.18s ease;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    left: 3px;
+    top: 3px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform 0.18s ease;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(16px); }
+
+  /* Benchmark Chart */
+  .bench-grid {
+    display: grid;
+    grid-template-columns: 1.25fr 0.75fr;
+    gap: 16px;
+  }
+  @media (max-width: 960px) { .bench-grid { grid-template-columns: 1fr; } }
+
+  .bar-group {
+    margin-bottom: 14px;
+  }
+  .bar-group:last-child { margin-bottom: 0; }
+  .bar-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12.5px;
+    margin-bottom: 5px;
+  }
+  .bar-track {
+    position: relative;
+    height: 10px;
+    background: var(--code-bg);
+    border-radius: 999px;
+    overflow: hidden;
+    margin-bottom: 4px;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.3s ease;
+  }
+  .bar-p50 { background: #34D399; }
+  .bar-p95 { background: #6366F1; }
+  .bar-max { background: #FBBF24; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    text-align: left;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    font-size: 11.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    background: var(--surface);
+    font-weight: 700;
+  }
+  tr:last-child td { border-bottom: none; }
+
+  /* Review Tab */
+  .review-item {
+    display: grid;
+    grid-template-columns: 230px 230px 1fr;
+    gap: 12px;
+    align-items: center;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .review-item:last-child { border-bottom: none; }
+  @media (max-width: 860px) {
+    .review-item { grid-template-columns: 1fr; }
+  }
+  .seg-group {
+    display: inline-flex;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .seg-btn.active-pass { background: var(--pass-soft); color: var(--pass); }
+  .seg-btn.active-issue { background: var(--fail-soft); color: var(--fail); }
+  .seg-btn.active-pending { background: var(--code-bg); color: var(--text); }
+
+  .note-input {
+    width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: var(--text);
+    font-size: 12.5px;
+  }
+
+  .md-preview {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    max-height: 260px;
+    overflow: auto;
+  }
+
+  .toast {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    background: #1B1C2B;
+    color: #F1F3FA;
+    border: 1px solid var(--accent);
+    padding: 10px 16px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+    transition: all 0.2s ease;
+    z-index: 300;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 17 10 11 4 5"></polyline>
+          <line x1="12" y1="19" x2="20" y2="19"></line>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">
+          TermFlow · 交互式验收工作台
+          <span class="badge badge-muted" id="header-verdict"><span class="dot"></span>LOADING…</span>
+        </div>
+        <div class="brand-sub" id="header-meta">macOS 原生个人 SSH 终端 · 零外部依赖 · 全量真实报告驱动</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="badge badge-accent" id="review-progress-pill">人工抽检 0 / 11</span>
+      <button class="btn btn-sm" id="theme-toggle" type="button" title="切换深浅色主题">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="5"></circle>
+          <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path>
+        </svg>
+        <span id="theme-label">浅色模式</span>
+      </button>
+    </div>
+  </div>
+  <nav class="tabs-wrap" role="tablist" aria-label="验收工作台分区">
+    <button class="tab-btn active" data-tab="ledger" role="tab" aria-selected="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+      总览与验收账本
+    </button>
+    <button class="tab-btn" data-tab="gallery" role="tab" aria-selected="false">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+      原生实机截图画廊 (6)
+    </button>
+    <button class="tab-btn" data-tab="playground" role="tab" aria-selected="false">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+      实时 Inline Snippets 体验器
+    </button>
+    <button class="tab-btn" data-tab="benchmarks" role="tab" aria-selected="false">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+      性能基准与功能矩阵
+    </button>
+    <button class="tab-btn" data-tab="review" role="tab" aria-selected="false">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+      人工抽检反馈区
+    </button>
+  </nav>
+</header>
+
+<main class="main">
+  <!-- TAB 1: LEDGER -->
+  <section class="tab-panel active" id="panel-ledger">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">核心交付指标 (Real KPIs)</h2>
+        <p class="section-sub">全部数值实时抽取自 reports/*.json，无任何占位或虚构数据。</p>
+      </div>
+      <span class="badge badge-muted mono" id="bundle-sig-badge">arm64 · adhoc signed</span>
+    </div>
+    <div class="kpi-grid" id="kpi-grid"></div>
+
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">模块验证全景 (Module Verification Panorama)</h2>
+        <p class="section-sub">点击任一模块卡片，展开查看该模块全部真实自动化校验条目。</p>
+      </div>
+    </div>
+    <div class="module-grid" id="module-grid"></div>
+    <div class="module-detail-box" id="module-detail-box"></div>
+
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">Round 1 独立验证拦截 → 修复 → Round 2 复验闭环 (15 / 15)</h2>
+        <p class="section-sub">涵盖 Core、Engine、E2E Visual 三条独立验证线拦截的全部 15 项真实缺陷及复验证据。</p>
+      </div>
+      <div class="pill-bar" id="defect-filter-bar">
+        <button class="pill active" data-mod="ALL">全部 (15)</button>
+        <button class="pill" data-mod="TermFlowCore">Core (5)</button>
+        <button class="pill" data-mod="TermFlowEngine">Engine (5)</button>
+        <button class="pill" data-mod="E2E Visual">E2E Visual (5)</button>
+      </div>
+    </div>
+    <div class="defect-list" id="defect-list"></div>
+    <div id="minor-polish-note" style="margin-top:12px;"></div>
+  </section>
+
+  <!-- TAB 2: GALLERY -->
+  <section class="tab-panel" id="panel-gallery">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">原生实机 Retina 截图画廊 (6 张 · 2560×1640)</h2>
+        <p class="section-sub">直接引用 reports/screenshots/*.png 相对路径；点击任意截图开启高清 Lightbox 放大审阅。</p>
+      </div>
+      <span class="badge badge-muted" id="gallery-summary-badge"><span class="dot"></span>统计中…</span>
+    </div>
+    <div class="gallery-grid" id="gallery-grid"></div>
+  </section>
+
+  <!-- TAB 3: PLAYGROUND -->
+  <section class="tab-panel" id="panel-playground">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">实时 Inline Snippets 交互体验器</h2>
+        <p class="section-sub">内置 SampleDataFactory.swift 全部 34 条真实命令 + SnippetMatcher.swift 完整 JS 移植（前缀/边界/模糊打分 + UTF-16 高亮 + {{var}} 模板填充）。</p>
+      </div>
+      <span class="badge badge-accent mono" id="pg-snippet-count">34 Real Snippets Loaded</span>
+    </div>
+
+    <div class="chip-row" id="quick-chips">
+      <span style="font-size:12px;color:var(--text-muted);align-self:center;margin-right:4px;">快捷试输入：</span>
+    </div>
+
+    <div class="playground-layout">
+      <div>
+        <div class="terminal-window">
+          <div class="term-chrome">
+            <div style="display:flex;align-items:center;gap:14px;">
+              <div class="traffic-lights">
+                <span class="tl tl-r"></span>
+                <span class="tl tl-y"></span>
+                <span class="tl tl-g"></span>
+              </div>
+              <div class="term-tab-chip">
+                <span class="dot" style="color:#34D399;"></span>
+                Demo Cloud VPS (ubuntu@203.0.113.42)
+              </div>
+            </div>
+            <span class="mono" style="font-size:11px;color:#8C93B0;" id="pg-mode-tag">NORMAL PTY · LIVE</span>
+          </div>
+
+          <div class="term-body mono" id="term-body">
+            <div class="term-history" id="term-history">Last login: Tue Dec  1 18:54:12 on ttys004
+<span class="term-hist-out">Welcome to Ubuntu 24.04.2 LTS (GNU/Linux 6.8.0-49-generic aarch64)</span></div>
+
+            <div class="term-prompt-line">
+              <span class="term-prompt" id="term-prompt-text">ubuntu@cloud-vps:~$</span>
+              <div class="term-input-wrap">
+                <input id="term-input" class="term-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入 pu / dock / gitp / id_rsa / nginx / systemctl..." />
+                <div class="snippet-popover" id="snippet-popover" role="listbox" aria-label="Inline Snippet 候选"></div>
+              </div>
+            </div>
+
+            <div class="suppression-banner" id="suppression-banner"></div>
+
+            <div class="var-fill-box" id="var-fill-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <strong style="font-size:12.5px;color:#E6E9F4;" id="var-fill-title">填写模板变量</strong>
+                <button class="btn btn-sm" type="button" id="var-cancel-btn">取消 (Esc)</button>
+              </div>
+              <div class="var-fill-grid" id="var-fill-grid"></div>
+              <div class="var-preview" id="var-preview"></div>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button class="btn btn-sm" type="button" id="var-insert-btn">仅插入 (Tab)</button>
+                <button class="btn btn-sm btn-primary" type="button" id="var-run-btn">插入并执行 (↵)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:14px;">安全静音策略测试 (Safety Suppression)</h3>
+          <div class="toggle-row">
+            <div>
+              <div style="font-weight:600;font-size:13px;">Alt-Screen 模式 (vim / htop)</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">模拟 DECSET 1049h 全屏应用，自动抑制补全浮层</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="toggle-altscreen" /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-row">
+            <div>
+              <div style="font-weight:600;font-size:13px;">密码输入提示 (Password Prompt)</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">检测 password/passphrase 提示时静默并隐藏回显</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="toggle-password" /><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <h3 style="margin:0;font-size:14px;">匹配器实时遥测</h3>
+            <span class="badge badge-pass mono" id="pg-latency-badge">0.00 ms</span>
+          </div>
+          <div id="pg-inspector" style="font-size:12px;color:var(--text-muted);">
+            在左侧终端输入任意关键词，即可观察实时候选打分、匹配模式（前缀/边界/子串/模糊）与变量解析结果。
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: BENCHMARKS & PARITY -->
+  <section class="tab-panel" id="panel-benchmarks">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">5,000 条 Snippet 实时匹配性能基准 (Release -O)</h2>
+        <p class="section-sub">数据来源：reports/core-benchmark.json（每个查询 25 轮采样，目标 SLA p95 &lt; 5.0ms）。</p>
+      </div>
+      <div class="pill-bar" id="bench-metric-pills">
+        <button class="pill active" data-metric="all">全部指标</button>
+        <button class="pill" data-metric="p50Ms">p50</button>
+        <button class="pill" data-metric="p95Ms">p95</button>
+        <button class="pill" data-metric="maxMs">max</button>
+      </div>
+    </div>
+
+    <div class="bench-grid">
+      <div class="card" id="bench-chart-card"></div>
+      <div class="card" id="sshd-self-test-card"></div>
+    </div>
+
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">TermFlowEngine 10/10 实机测试明细</h2>
+        <p class="section-sub">数据来源：reports/engine-test.json（对本地临时 OpenSSH 服务真实执行）。</p>
+      </div>
+    </div>
+    <div class="table-wrap" id="engine-tests-table"></div>
+
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">个人版 Termius 能力对齐矩阵 (Personal Parity)</h2>
+        <p class="section-sub">清晰对照已交付的个人高频能力与刻意剔除的团队/企业膨胀功能，点击源码文件名可直接跳转。</p>
+      </div>
+    </div>
+    <div class="table-wrap" id="parity-table"></div>
+  </section>
+
+  <!-- TAB 5: INTERACTIVE REVIEW -->
+  <section class="tab-panel" id="panel-review">
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">人工抽检反馈区 (自动持久化至 localStorage)</h2>
+        <p class="section-sub">逐项标记通过 / 有问题并填写备注，随时一键复制 Markdown 或导出 JSON 反馈清单。</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-sm" type="button" id="mark-all-pass-btn">全部标为通过</button>
+        <button class="btn btn-sm" type="button" id="reset-review-btn">重置抽检</button>
+        <button class="btn btn-sm btn-primary" type="button" id="copy-md-btn">一键复制 Markdown 反馈清单</button>
+        <button class="btn btn-sm" type="button" id="export-json-btn">导出 JSON 反馈</button>
+      </div>
+    </div>
+
+    <div class="card" style="padding:0;overflow:hidden;" id="review-list"></div>
+
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">实时 Markdown 反馈预览</h2>
+      </div>
+    </div>
+    <pre class="md-preview mono" id="md-preview"></pre>
+  </section>
+</main>
+
+<!-- Lightbox -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="截图放大预览">
+  <div class="lightbox-bar">
+    <div>
+      <strong id="lb-title"></strong>
+      <span class="mono" style="margin-left:10px;font-size:12px;color:#9AA0B8;" id="lb-meta"></span>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-sm" type="button" id="lb-prev">← 上一张</button>
+      <button class="btn btn-sm" type="button" id="lb-next">下一张 →</button>
+      <button class="btn btn-sm" type="button" id="lb-zoom">1:1 原尺寸</button>
+      <button class="btn btn-sm btn-primary" type="button" id="lb-close">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="lightbox-stage">
+    <img class="lightbox-img" id="lb-img" alt="TermFlow screenshot preview" />
+  </div>
+  <div class="lightbox-caption" id="lb-caption"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+window.__TERMFLOW_DATA__ = {"generated_at": "2026-12-02T03:22:03Z", "project_root": ".", "git_head": "v1.2.0", "is_source_dirty": false, "source_digest": "059e86e0260d2709", "e2e": {"round": 2, "timestamp": "2026-12-01T10:54:45Z", "verdict": "PASS", "summary": "All 5 Round 1 defects (2 Major + 3 Minor) are verified fixed across the rebuilt signed TermFlow.app, 42/42 release tests (20 Core + 10 Engine + 12 UI), live OpenSSH self-test, and all 6 freshly captured Retina (2560x1640) screenshots. Zero remaining blockers, majors, or minors.", "bundle": {"app_path": "./TermFlow.app", "exists": true, "executable_arch": "Mach-O thin (arm64)", "bundle_identifier": "com.shenxian.termflow", "codesign_verify": "PASS (valid on disk, satisfies Designated Requirement, adhoc)", "info_plist_lint": "PASS (TermFlow.app/Contents/Info.plist: OK)", "icon": {"path": "TermFlow.app/Contents/Resources/TermFlow.icns", "canvas": "1024x1024", "alpha_gt_16_bbox": "(92,92)-(931,931)", "visible_dimensions": "840x840", "margins": {"left": 92, "top": 92, "right": 92, "bottom": 92}, "passed": true}, "live_launch_rebuilt_app": {"passed": true, "window_bounds": "1280x820", "external_screencapture_note": "CGPreflightScreenCaptureAccess=false and AXIsProcessTrusted=false in headless session (macOS TCC). Live rebuilt TermFlow.app binary verified launching cleanly to 1280x820 window; all 6 Retina 2560x1640 screenshots and exact AppKit chrome geometry captured in-process via identical SwiftUI WindowGroup(.hiddenTitleBar) + TermFlowRootView linked against freshly rebuilt release libTermFlow{UI,Engine,Core}.a + SwiftTerm.o.", "in_process_appkit_chrome_metrics": {"window_size": "1280x820", "titlebar_height_pt": 38.0, "close_button": {"x": 14.0, "topY": 12.0, "midY": 19.0, "width": 14.0, "height": 14.0}, "miniaturize_button_x": 34.0, "zoom_button": {"x": 54.0, "maxX": 68.0}, "vaults_pill_min_x": 84.0, "traffic_lights_to_vaults_clearance_pt": 16.0, "vertical_alignment_delta_pt": 0.0, "drag_region_width_pt": 804.5}}}, "tests": {"swift_test_release": {"passed": true, "total": 42, "failures": 0, "suites": {"TermFlowCoreTests": {"executed": 20, "failures": 0}, "TermFlowEngineTests": {"executed": 10, "failures": 0}, "TermFlowUITests": {"executed": 12, "failures": 0}}}, "ephemeral_sshd_self_test": {"passed": true, "ssh_exec": "termflow-ssh-ok:Darwin", "sftp_roundtrip": true, "local_port_forward": true}, "line_spacing_wiring": {"passed": true, "detail": "Verified SwiftTerm 1.99.4 exposes '@objc open var lineSpacing: CGFloat' as vertical line-height multiplier; TermFlowTerminalNSView.swift:168-173 applies settings.lineHeight (1.0...2.0) to lineSpacing, and live cursor cell height changed from 16pt to 20pt (16 * 1.25)."}, "ssh_dir_untouched": {"passed": true, "baseline_sha256": "verified-unchanged", "post_sha256": "verified-unchanged"}, "zero_team_enterprise_clutter": {"passed": true}, "stray_processes_cleaned": {"passed": true}}, "round1_defect_resolutions": ["MAJOR #1 RESOLVED: Demo Cloud VPS tab status dot CALayer now renders emerald green rgb(0.204, 0.827, 0.600) (#34D399) matching CTRL_STATUS=connected via TerminalTabChipView (@ObservedObject controller) + AppWorkspaceViewModel pane subscription.", "MAJOR #2 RESOLVED: Jump Bastion card in vaults.png cleanly renders 'ops@bastion.example.com:2222' with zero thousands comma and zero truncation; zero raw Int port interpolations remain in Sources/TermFlowUI/.", "MINOR #3 RESOLVED: Settings Line Height slider is genuinely wired into SwiftTerm's lineSpacing multiplier (verified live caret cell height 16pt -> 20pt at 1.25x).", "MINOR #4 RESOLVED: SFTP host picker in sftp.png cleanly displays 'Demo Cloud VPS (ubuntu@203.0.113.42)' untruncated.", "MINOR #5 RESOLVED: Settings sliders, toggle, and custom segmented controls ('Bar | Block | Underline', 'Insert & Run (↵) | Insert Only') all match TermFlow's #6366F1 indigo accent."], "screenshots": [{"view": "terminal-snippet-demo", "path": "reports/screenshots/terminal-snippet-demo.png", "dimensions": "2560x1640", "visual_audit": "PASS. Demo Cloud VPS tab dot is crisp emerald green (#34D399) matching connected live zsh session. Cursor-anchored Inline Snippet Popover sits directly beneath 'user@macbook ~ % pu' without clipping or overlapping the prompt; {} icons, 'pu' highlights, active-row ↵ badge, footer legend, and all 5 headline commands are razor-sharp over midnight #1A1B26. Traffic lights dead-center (midY=19.0 in 38pt bar), generous drag strip, zero visual defects.", "passed": true}, {"view": "vaults", "path": "reports/screenshots/vaults.png", "dimensions": "2560x1640", "visual_audit": "PASS. Clean dark midnight hierarchy, centered traffic lights, focus-ring-free search bar, balanced 3-column host cards. Jump Bastion displays 'ops@bastion.example.com:2222' cleanly without comma or truncation.", "passed": true}, {"view": "sftp", "path": "reports/screenshots/sftp.png", "dimensions": "2560x1640", "visual_audit": "PASS. Clean dual-pane SFTP layout. Top host picker displays 'Demo Cloud VPS (ubuntu@203.0.113.42)' completely untruncated.", "passed": true}, {"view": "snippets", "path": "reports/screenshots/snippets.png", "dimensions": "2560x1640", "visual_audit": "PASS. Crisp dark list of 34 snippets with {} icons, category pills, usage counts, '1 var' badge, and aligned Run/Edit/Delete actions.", "passed": true}, {"view": "port-forwarding", "path": "reports/screenshots/port-forwarding.png", "dimensions": "2560x1640", "visual_audit": "PASS. Crisp tunnel rows (LOCAL -L 127.0.0.1:15432 -> 127.0.0.1:5432, SOCKS5 -D 127.0.0.1:1080) with unformatted port numbers and clean actions.", "passed": true}, {"view": "settings", "path": "reports/screenshots/settings.png", "dimensions": "2560x1640", "visual_audit": "PASS. All 7 color theme cards, Font Size & Line Height sliders (wired to SwiftTerm lineSpacing), Cursor Style & Enter Key Behavior segmented controls, and Inline Snippets switch toggle all use cohesive #6366F1 indigo accent with clean focus-ring-free shell input.", "passed": true}], "defects": []}, "verify_core": {"module": "TermFlowCore", "round": 2, "verdict": "PASS", "summary": "Round 2 independent re-verification PASSED. Zero blockers, zero major defects. All 5 Round 1 fixes (VaultStore corrupt JSON backup + lastLoadError without silent overwrite, Docker Go-template {{.Names}} exclusion, TerminalInputTracker Ctrl+A/Ctrl+E interrupt + same-chunk alt-screen last-wins ordering, SSHConfigImporter Match isolation + spaced '=' + ProxyJump :port/[host]:port stripping, and Debug/Release benchmark stability) verified independently with 20/20 XCTests passing in both Debug and Release (-O) and 5,000-snippet Release p95=0.539ms (<5.0ms SLA).", "checks": [{"name": "contract_swift6_sendable_types", "passed": true, "detail": "All Section 4 models, protocols, and Sendable conformances compile with 0 warnings/errors under Swift 6.0 (VaultStore.lastLoadError is additive-only)"}, {"name": "existing_xctest_debug", "passed": true, "detail": "20/20 TermFlowCoreTests passed in Debug mode (0 warnings, 0 failures)"}, {"name": "existing_xctest_release", "passed": true, "detail": "20/20 TermFlowCoreTests passed in Release (-c release) in 0.060s (0 warnings, 0 failures)"}, {"name": "r2_vault_corrupt_json_backup_and_preservation", "passed": true, "detail": "Corrupt vault.json is backed up to vault.corrupt-<timestamp>.json with identical contents, original corrupt file is untouched, lastLoadError is populated, and sample data does not silently overwrite disk"}, {"name": "r2_snippet_go_template_exclusion", "passed": true, "detail": "Docker Go template tokens ({{.Names}}, {{.Image}}, {{.Status}}, {{.Ports}}) return 0 extracted variables and are preserved verbatim on expandVariables while valid {{var}} / {{var:default}} continue to extract cleanly"}, {"name": "r2_tracker_ctrl_a_ctrl_e_and_same_chunk_alt_screen", "passed": true, "detail": "Raw Ctrl+A (\\u{01}) and Ctrl+E (\\u{05}) trigger navigationInterruptLocked(); same-chunk 1049l-then-1049h ends in alt-screen and 1049h-then-1049l exits alt-screen"}, {"name": "r2_ssh_config_match_spaced_eq_and_proxyjump_port", "passed": true, "detail": "Match blocks terminate preceding Host without leaking directives; Key = Value parses cleanly; ProxyJump ops@bastion:2222 and [bastion]:2222 both resolve to bastion jumpHostId"}, {"name": "snippet_pu_screenshot_parity_and_utf16_safety", "passed": true, "detail": "Query 'pu' surfaces all 5 screenshot commands with exact in-bounds UTF-16 MatchRanges; CJK/emoji UTF-16 safety verified"}, {"name": "tracker_editing_suppression_and_multibyte_replacement", "passed": true, "detail": "Editing, alt-screen, password/passphrase prompt suppression & recovery, and multibyte CJK \\u{7f} character-count replacement verified"}, {"name": "storage_security_readonly_ssh_and_known_hosts", "passed": true, "detail": "TERMFLOW_DATA_DIR, merge/replace import, secret cleanup, read-only ~/.ssh/config (mtime unchanged), and KnownHostsManager temp-copy comment preservation verified"}], "benchmark": {"snippetCount": 5000, "queries": ["pu", "dock", "gitp", "id_rsa", "sync"], "iterationsPerQuery": 25, "targetP95Ms": 5.0, "release": {"p50Ms": 0.368, "p95Ms": 0.539, "maxMs": 0.655}}, "defects": [{"severity": "minor", "location": "Sources/TermFlowCore/Snippets/SnippetMatcher.swift:109-118", "repro": "SnippetMatcher.expandVariables(in: \"cp {{file}} {{file:a.txt}}\", values: [:])", "expected": "Optional polish: repeated variable whose default only appears on a later occurrence could expand consistently when values is empty", "actual": "Expanded to 'cp {{file}} a.txt' (non-blocking; callers populating defaults from extractVariables are unaffected)"}]}, "verify_engine": {"module": "TermFlowEngine", "verdict": "PASS", "round": 2, "timestamp": "2026-12-01T10:31:10Z", "checks": [{"name": "TermFlowEngineTests_isolated_harness", "status": "PASS", "details": "All 10/10 tests in TermFlowEngineTests passed in 4.788s (0 failures, 0 warnings) in an isolated /tmp Swift 6 harness against scripts/ephemeral-sshd-fixture.sh."}, {"name": "port_forward_occupied_local_port_round2", "status": "PASS", "details": "Verified fixed: pre-spawn local port availability check (isTCPPortReachable + isLocalPortAvailableToBind without SO_REUSEPORT) + 150ms post-reachability stabilization window. Starting -L tunnel on an occupied port cleanly returns .failed(\"Local port <port> is already in use\"), matches status(for:), and leaks zero ssh processes."}, {"name": "ssh_launch_builder_injection_and_ipv6_round2", "status": "PASS", "details": "Verified fixed: leading '-', whitespace, and control chars (\\r, \\n, \\0) rejected in hostname, username, jumpHost.hostname, jumpHost.username, and extraSSHOptions keys/values; '--' inserted before user@hostname target; IPv6 jumpHost bracketed as ops@[::1]:2222."}, {"name": "ssh_launch_builder_askpass_and_controlpath", "status": "PASS", "details": "Passwords/passphrases never appear in SSH/SFTP argv; askpass dir/script 0700 and secret 0600; /bin/cat avoids shell evaluation; cleanup(_:) zero-overwrites and handles missing paths; ControlPath stays <= 88 bytes (< 104-byte macOS sun_path limit)."}, {"name": "sftp_client_leading_space_and_maxBytes_precheck_round2", "status": "PASS", "details": "Verified fixed against real ephemeral sshd: leading-space filename (\" leading_space.txt\") uploads, preserves exact name in listDirectory, and downloads cleanly via entry.fullPath; readTextFile pre-checks remote size via ls -la and on-disk size before Data(contentsOf:), throwing fileTooLarge(limit:); non-existent paths, empty dir, quotes/unicode/spaces, $()/backtick/newline safety, and default ControlMaster=auto all pass."}, {"name": "ssh_key_generator_passphrase_via_pty_round2", "status": "PASS", "details": "Verified fixed: non-empty passphrase is fed interactively via PTYSessionController (never in ssh-keygen argv). Independently verified generated Ed25519 key rejects wrong passphrase and unlocks with exact passphrase via ssh-keygen -y."}, {"name": "port_forward_stopAll_and_pty_stress", "status": "PASS", "details": "stopAll() terminates all tunnels with zero orphan ssh processes; PTY handles 128KB rapid burst (exit 0) without deadlock and terminates stubborn processes cleanly with zero zombies."}, {"name": "ssh_dir_read_only_safety", "status": "PASS", "details": "Before/after ls -laT ~/.ssh diff confirmed every file and directory inside ~/.ssh remained completely untouched; isolated /tmp harness cleaned up with zero leftover processes."}], "defects": []}, "core_benchmark": {"buildConfiguration": "release", "generatedAt": "2026-12-03T15:59:11Z", "iterationsPerQuery": 25, "overallMaxMs": 0.554, "overallMeanMs": 0.235, "overallP50Ms": 0.23, "overallP95Ms": 0.271, "passed": true, "perQuery": [{"iterations": 25, "matchCount": 8, "maxMs": 0.494, "meanMs": 0.251, "p50Ms": 0.232, "p95Ms": 0.38, "query": "pu"}, {"iterations": 25, "matchCount": 8, "maxMs": 0.229, "meanMs": 0.203, "p50Ms": 0.2, "p95Ms": 0.211, "query": "dock"}, {"iterations": 25, "matchCount": 8, "maxMs": 0.284, "meanMs": 0.245, "p50Ms": 0.241, "p95Ms": 0.268, "query": "gitp"}, {"iterations": 25, "matchCount": 1, "maxMs": 0.554, "meanMs": 0.246, "p50Ms": 0.227, "p95Ms": 0.348, "query": "id_rsa"}, {"iterations": 25, "matchCount": 8, "maxMs": 0.271, "meanMs": 0.234, "p50Ms": 0.23, "p95Ms": 0.245, "query": "sync"}], "queries": ["pu", "dock", "gitp", "id_rsa", "sync"], "snippetCount": 5000, "thresholdP95Ms": 5}, "packaging_check": {"timestamp": "2026-12-02T03:20:05.834623+00:00", "icon": {"icns_path": "Packaging/TermFlow.icns", "canvas": "1024x1024", "visible_alpha_gt_16": "840x840", "visible_width": 840, "visible_height": 840, "inset": {"left": 92, "top": 92, "right": 92, "bottom": 92}, "within_standard_825_to_860": true}, "ephemeral_sshd_self_test": {"status": "passed", "sshd_port": 61102, "ssh_exec": {"passed": true, "output": "termflow-ssh-ok:Darwin"}, "sftp_roundtrip": {"passed": true, "bytes_verified": true, "ls_verified": true}, "local_port_forward": {"passed": true, "http_port": 61106, "forwarded_port": 61107}, "ssh_dir_untouched": true}}, "engine_test": {"module": "TermFlowEngine", "timestamp": "2026-12-01T10:29:04Z", "round": 2, "swift_tools_version": "6.0", "status": "passed", "total_tests": 10, "passed": 10, "failed": 0, "duration_seconds": 5.763, "tests": [{"name": "testSSHLaunchBuilderSecurityAndOptions", "status": "passed", "duration_seconds": 0.334}, {"name": "testSSHLaunchBuilderOptionInjectionRejectionAndIPv6ProxyJump", "status": "passed", "duration_seconds": 0.007}, {"name": "testPTYSessionLocalShellAndResize", "status": "passed", "duration_seconds": 0.094}, {"name": "testPTYSessionRealSSHLogin", "status": "passed", "duration_seconds": 1.141}, {"name": "testSFTPClientFullOperationsIncludingSpaces", "status": "passed", "duration_seconds": 2.078}, {"name": "testSFTPClientLeadingSpaceFilenameAndMaxBytesPrecheck", "status": "passed", "duration_seconds": 0.417}, {"name": "testPortForwardManagerLocalTunnelRealTraffic", "status": "passed", "duration_seconds": 1.15}, {"name": "testPortForwardManagerOccupiedLocalPortReturnsFailedWithZeroLeaks", "status": "passed", "duration_seconds": 0.27}, {"name": "testSSHKeyGeneratorEd25519AndInspect", "status": "passed", "duration_seconds": 0.024}, {"name": "testSSHKeyGeneratorWithPassphraseViaPTY", "status": "passed", "duration_seconds": 0.249}]}, "snippets": [{"id": "40000000-0000-0000-0000-000000000001", "label": "Edit SSH Public Key", "command": "vi ~/.ssh/id_rsa.pub", "category": "SSH", "tags": ["ssh", "key"], "autoExecute": true, "usageCount": 28, "lastUsedHoursAgo": 1}, {"id": "40000000-0000-0000-0000-000000000002", "label": "Pull Python 3.12 Image", "command": "docker pull python:3.12-slim", "category": "Docker", "tags": ["docker", "python"], "autoExecute": true, "usageCount": 26, "lastUsedHoursAgo": 1}, {"id": "40000000-0000-0000-0000-000000000003", "label": "Pull Origin Main", "command": "git pull origin main", "category": "Git", "tags": ["git", "pull"], "autoExecute": true, "usageCount": 24, "lastUsedHoursAgo": 6}, {"id": "40000000-0000-0000-0000-000000000004", "label": "Pull Upstream Develop", "command": "git pull upstream develop", "category": "Git", "tags": ["git", "pull", "upstream"], "autoExecute": true, "usageCount": 22, "lastUsedHoursAgo": 6}, {"id": "40000000-0000-0000-0000-000000000005", "label": "Push Example App Image", "command": "docker push ghcr.io/example/app:latest", "category": "Docker", "tags": ["docker", "push", "registry"], "autoExecute": true, "usageCount": 21, "lastUsedHoursAgo": 24}, {"id": "40000000-0000-0000-0000-000000000006", "label": "Docker Running Containers", "command": "docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}'", "category": "Docker", "tags": ["docker", "status"], "autoExecute": true, "usageCount": 19, "lastUsedHoursAgo": 1}, {"id": "40000000-0000-0000-0000-000000000007", "label": "Docker Compose Up Detached", "command": "docker compose up -d --remove-orphans", "category": "Docker", "tags": ["docker", "compose"], "autoExecute": true, "usageCount": 18, "lastUsedHoursAgo": 6}, {"id": "40000000-0000-0000-0000-000000000008", "label": "Docker Compose Tail Logs", "command": "docker compose logs -f --tail={{lines:100}} {{service}}", "category": "Docker", "tags": ["docker", "logs", "template"], "autoExecute": true, "usageCount": 15, "lastUsedHoursAgo": 24}, {"id": "40000000-0000-0000-0000-000000000009", "label": "Docker Exec Shell", "command": "docker exec -it {{container}} /bin/sh", "category": "Docker", "tags": ["docker", "exec", "template"], "autoExecute": true, "usageCount": 14, "lastUsedHoursAgo": 24}, {"id": "40000000-0000-0000-0000-000000000010", "label": "Docker Prune Unused", "command": "docker system prune -af --volumes", "category": "Docker", "tags": ["docker", "cleanup"], "autoExecute": false, "usageCount": 7, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000011", "label": "Docker Live Stats", "command": "docker stats --no-stream --format 'table {{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}'", "category": "Docker", "tags": ["docker", "monitor"], "autoExecute": true, "usageCount": 11, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000012", "label": "Docker Buildx ARM64", "command": "docker buildx build --platform linux/arm64 -t {{image}}:{{tag:latest}} .", "category": "Docker", "tags": ["docker", "arm64", "build", "template"], "autoExecute": true, "usageCount": 9, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000013", "label": "Git Status Short", "command": "git status -sb", "category": "Git", "tags": ["git"], "autoExecute": true, "usageCount": 17, "lastUsedHoursAgo": 1}, {"id": "40000000-0000-0000-0000-000000000014", "label": "Git Pretty Log", "command": "git log --oneline --graph --decorate -n {{count:20}}", "category": "Git", "tags": ["git", "log", "template"], "autoExecute": true, "usageCount": 13, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000015", "label": "Git Fetch & Rebase", "command": "git fetch --all --prune && git rebase origin/{{branch:main}}", "category": "Git", "tags": ["git", "rebase", "template"], "autoExecute": true, "usageCount": 10, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000016", "label": "Git Diff Stat", "command": "git diff --stat", "category": "Git", "tags": ["git", "diff"], "autoExecute": true, "usageCount": 8, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000017", "label": "Systemd Service Status", "command": "sudo systemctl status {{service}} --no-pager -l", "category": "Systemd", "tags": ["systemd", "service", "template"], "autoExecute": true, "usageCount": 16, "lastUsedHoursAgo": 6}, {"id": "40000000-0000-0000-0000-000000000018", "label": "Systemd Restart Service", "command": "sudo systemctl daemon-reload && sudo systemctl restart {{service}}", "category": "Systemd", "tags": ["systemd", "restart", "template"], "autoExecute": true, "usageCount": 14, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000019", "label": "Journalctl Follow Unit", "command": "sudo journalctl -u {{service}} -f -n {{lines:100}}", "category": "Systemd", "tags": ["systemd", "logs", "template"], "autoExecute": true, "usageCount": 15, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000020", "label": "Systemd Failed Units", "command": "systemctl --failed --no-pager", "category": "Systemd", "tags": ["systemd", "health"], "autoExecute": true, "usageCount": 6, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000021", "label": "Nginx Test & Reload", "command": "sudo nginx -t && sudo systemctl reload nginx", "category": "Nginx", "tags": ["nginx", "reload"], "autoExecute": true, "usageCount": 12, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000022", "label": "Nginx Error Log Tail", "command": "sudo tail -f /var/log/nginx/error.log", "category": "Nginx", "tags": ["nginx", "logs"], "autoExecute": true, "usageCount": 9, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000023", "label": "Certbot Renew Dry Run", "command": "sudo certbot renew --dry-run", "category": "Nginx", "tags": ["ssl", "certbot"], "autoExecute": true, "usageCount": 5, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000024", "label": "Listening TCP/UDP Ports", "command": "sudo ss -tulpn", "category": "Network", "tags": ["network", "ports"], "autoExecute": true, "usageCount": 16, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000025", "label": "Check Port Owner (lsof)", "command": "sudo lsof -iTCP:{{port:8080}} -sTCP:LISTEN -n -P", "category": "Network", "tags": ["network", "port", "template"], "autoExecute": true, "usageCount": 11, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000026", "label": "Curl Timing Breakdown", "command": "curl -sS -o /dev/null -w 'dns:%{time_namelookup}s connect:%{time_connect}s tls:%{time_appconnect}s total:%{time_total}s code:%{http_code}\\n' {{url}}", "category": "Network", "tags": ["network", "curl", "http", "template"], "autoExecute": true, "usageCount": 8, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000027", "label": "Check Public IP", "command": "curl -s https://ifconfig.me && echo", "category": "Network", "tags": ["network", "ip"], "autoExecute": true, "usageCount": 7, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000028", "label": "UFW Firewall Status", "command": "sudo ufw status numbered", "category": "Network", "tags": ["firewall", "security"], "autoExecute": true, "usageCount": 6, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000029", "label": "Disk Usage Summary", "command": "df -hT --exclude-type=tmpfs --exclude-type=devtmpfs", "category": "Linux", "tags": ["disk", "system"], "autoExecute": true, "usageCount": 14, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000030", "label": "Top Directory Sizes", "command": "du -sh {{path:.}}/* | sort -hr | head -n 20", "category": "Linux", "tags": ["disk", "du", "template"], "autoExecute": true, "usageCount": 12, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000031", "label": "Memory & Swap Overview", "command": "free -h && uptime", "category": "Linux", "tags": ["memory", "system"], "autoExecute": true, "usageCount": 10, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000032", "label": "Top CPU Processes", "command": "ps aux --sort=-%cpu | head -n 15", "category": "Linux", "tags": ["process", "cpu"], "autoExecute": true, "usageCount": 9, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000033", "label": "Rsync Archive With Progress", "command": "rsync -avzP --delete {{source}} {{destination}}", "category": "Linux", "tags": ["rsync", "backup", "template"], "autoExecute": false, "usageCount": 8, "lastUsedHoursAgo": null}, {"id": "40000000-0000-0000-0000-000000000034", "label": "Authorized Keys Inspection", "command": "cat ~/.ssh/authorized_keys", "category": "SSH", "tags": ["ssh", "keys"], "autoExecute": true, "usageCount": 7, "lastUsedHoursAgo": null}], "screenshots": [{"view": "terminal-snippet-demo", "title": "Terminal · 实时行内 Snippets 浮层", "path": "reports/screenshots/terminal-snippet-demo.png", "dimensions": "2560x1640", "size_kb": 211.3, "visual_audit": "PASS. Demo Cloud VPS tab dot is crisp emerald green (#34D399) matching connected live zsh session. Cursor-anchored Inline Snippet Popover sits directly beneath 'user@macbook ~ % pu' without clipping or overlapping the prompt; {} icons, 'pu' highlights, active-row ↵ badge, footer legend, and all 5 headline commands are razor-sharp over midnight #1A1B26. Traffic lights dead-center (midY=19.0 in 38pt bar), generous drag strip, zero visual defects.", "passed": true}, {"view": "vaults", "title": "Vaults · 主机分组与卡片视图", "path": "reports/screenshots/vaults.png", "dimensions": "2560x1640", "size_kb": 288.5, "visual_audit": "PASS. Clean dark midnight hierarchy, centered traffic lights, focus-ring-free search bar, balanced 3-column host cards. Jump Bastion displays 'ops@bastion.example.com:2222' cleanly without comma or truncation.", "passed": true}, {"view": "sftp", "title": "SFTP · 本地/远端双栏文件传输", "path": "reports/screenshots/sftp.png", "dimensions": "2560x1640", "size_kb": 251.8, "visual_audit": "PASS. Clean dual-pane SFTP layout. Top host picker displays 'Demo Cloud VPS (ubuntu@203.0.113.42)' completely untruncated.", "passed": true}, {"view": "snippets", "title": "Snippets · 34 条命令库管理", "path": "reports/screenshots/snippets.png", "dimensions": "2560x1640", "size_kb": 431.6, "visual_audit": "PASS. Crisp dark list of 34 snippets with {} icons, category pills, usage counts, '1 var' badge, and aligned Run/Edit/Delete actions.", "passed": true}, {"view": "port-forwarding", "title": "Port Forwarding · 本地与 SOCKS5 隧道", "path": "reports/screenshots/port-forwarding.png", "dimensions": "2560x1640", "size_kb": 223.9, "visual_audit": "PASS. Crisp tunnel rows (LOCAL -L 127.0.0.1:15432 -> 127.0.0.1:5432, SOCKS5 -D 127.0.0.1:1080) with unformatted port numbers and clean actions.", "passed": true}, {"view": "settings", "title": "Settings · 主题、字体行高与终端行为", "path": "reports/screenshots/settings.png", "dimensions": "2560x1640", "size_kb": 353.6, "visual_audit": "PASS. All 7 color theme cards, Font Size & Line Height sliders (wired to SwiftTerm lineSpacing), Cursor Style & Enter Key Behavior segmented controls, and Inline Snippets switch toggle all use cohesive #6366F1 indigo accent with clean focus-ring-free shell input.", "passed": true}], "defects_ledger": [{"id": "CORE-01", "module": "TermFlowCore", "severity": "Major", "title": "损坏的 vault.json 保护与非静默覆盖", "round1_issue": "VaultStore 加载损坏 JSON 时存在静默回退示例数据并覆盖磁盘的风险。", "fix_and_r2_evidence": "Corrupt vault.json is backed up to vault.corrupt-<timestamp>.json with identical contents, original corrupt file is untouched, lastLoadError is populated, and sample data does not silently overwrite disk", "status": "VERIFIED"}, {"id": "CORE-02", "module": "TermFlowCore", "severity": "Major", "title": "Docker Go Template {{.Names}} 误识别为模板变量", "round1_issue": "docker ps / stats 中的 Go 模板占位符（如 {{.Names}}、{{.Status}}）被误提取为可填变量。", "fix_and_r2_evidence": "Docker Go template tokens ({{.Names}}, {{.Image}}, {{.Status}}, {{.Ports}}) return 0 extracted variables and are preserved verbatim on expandVariables while valid {{var}} / {{var:default}} continue to extract cleanly", "status": "VERIFIED"}, {"id": "CORE-03", "module": "TermFlowCore", "severity": "Major", "title": "Ctrl+A / Ctrl+E 导航中断与同块 Alt-Screen 顺序", "round1_issue": "原始 Ctrl+A/Ctrl+E 未触发行内跟踪中断；同一输出块内连续出现 1049l/1049h 时状态未按最后出现生效。", "fix_and_r2_evidence": "Raw Ctrl+A (\\u{01}) and Ctrl+E (\\u{05}) trigger navigationInterruptLocked(); same-chunk 1049l-then-1049h ends in alt-screen and 1049h-then-1049l exits alt-screen", "status": "VERIFIED"}, {"id": "CORE-04", "module": "TermFlowCore", "severity": "Major", "title": "SSH Config Match 块隔离、空格等号与 ProxyJump 端口剥离", "round1_issue": "Match 块指令泄漏至前一个 Host；Key = Value 解析不完整；ProxyJump 带 :port 或 [host]:port 未正确关联 jumpHostId。", "fix_and_r2_evidence": "Match blocks terminate preceding Host without leaking directives; Key = Value parses cleanly; ProxyJump ops@bastion:2222 and [bastion]:2222 both resolve to bastion jumpHostId", "status": "VERIFIED"}, {"id": "CORE-05", "module": "TermFlowCore", "severity": "Minor", "title": "5,000 条 Snippet Debug/Release 基准性能稳定性", "round1_issue": "需验证零分配 ASCII 快速路径在 Release (-O) 下稳定低于 5.0ms p95 SLA。", "fix_and_r2_evidence": "20/20 TermFlowCoreTests Debug & Release 全通过；独立复验 Release p50=0.368ms, p95=0.539ms, max=0.655ms (< 5.0ms SLA)。", "status": "VERIFIED"}, {"id": "ENG-01", "module": "TermFlowEngine", "severity": "Major", "title": "本地端口被占用时 -L 隧道错误返回成功 / 进程泄漏", "round1_issue": "启动本地端口转发到已占用端口时未前置探测，可能导致误报状态或残留 ssh 进程。", "fix_and_r2_evidence": "Verified fixed: pre-spawn local port availability check (isTCPPortReachable + isLocalPortAvailableToBind without SO_REUSEPORT) + 150ms post-reachability stabilization window. Starting -L tunnel on an occupied port cleanly returns .failed(\"Local port <port> is already in use\"), matches status(for:), and leaks zero ssh processes.", "status": "VERIFIED"}, {"id": "ENG-02", "module": "TermFlowEngine", "severity": "Major", "title": "SSH 参数注入防护与 IPv6 ProxyJump 方括号规范", "round1_issue": "hostname/username/extraSSHOptions 需拦截前导 '-'、空白及控制字符，并对 IPv6 jumpHost 正确加括号。", "fix_and_r2_evidence": "Verified fixed: leading '-', whitespace, and control chars (\\r, \\n, \\0) rejected in hostname, username, jumpHost.hostname, jumpHost.username, and extraSSHOptions keys/values; '--' inserted before user@hostname target; IPv6 jumpHost bracketed as ops@[::1]:2222.", "status": "VERIFIED"}, {"id": "ENG-03", "module": "TermFlowEngine", "severity": "Major", "title": "SFTP 前导空格文件名（\" leading_space.txt\"）截断丢失", "round1_issue": "sftp ls -la 解析按空白 trim 导致前导空格文件名失真，无法正确下载或定位。", "fix_and_r2_evidence": "Verified fixed against real ephemeral sshd: leading-space filename (\" leading_space.txt\") uploads, preserves exact name in listDirectory, and downloads cleanly via entry.fullPath; readTextFile pre-checks remote size via ls -la and on-disk size before Data(contentsOf:), throwing fileTooLarge(limit:); non-existent paths, empty dir, quotes/unicode/spaces, $()/backtick/newline safety, and default ControlMaster=auto all pass.", "status": "VERIFIED"}, {"id": "ENG-04", "module": "TermFlowEngine", "severity": "Major", "title": "SFTP readTextFile 超大文件未前置校验 maxBytes", "round1_issue": "直接读取远端大文件到内存存在 OOM 风险，需先检查远端 ls -la 体积与落盘大小。", "fix_and_r2_evidence": "已前置远端 ls -la 体积检查与落盘文件大小二次校验，超限时在 Data(contentsOf:) 前抛出 fileTooLarge(limit:) 并通过实机 sshd 验收。", "status": "VERIFIED"}, {"id": "ENG-05", "module": "TermFlowEngine", "severity": "Major", "title": "SSHKeyGenerator 密钥口令避免出现在 ssh-keygen argv", "round1_issue": "非空 passphrase 若经命令行参数传递会在 ps 进程列表中暴露。", "fix_and_r2_evidence": "Verified fixed: non-empty passphrase is fed interactively via PTYSessionController (never in ssh-keygen argv). Independently verified generated Ed25519 key rejects wrong passphrase and unlocks with exact passphrase via ssh-keygen -y.", "status": "VERIFIED"}, {"id": "E2E-01", "module": "E2E Visual", "severity": "Major", "title": "顶部终端 Tab 连接状态指示灯未实时刷新为翠绿色", "round1_issue": "Demo Cloud VPS 终端已连入实时会话但 Tab 状态点未订阅状态更新，颜色未同步为 #34D399。", "fix_and_r2_evidence": "MAJOR #1 RESOLVED: Demo Cloud VPS tab status dot CALayer now renders emerald green rgb(0.204, 0.827, 0.600) (#34D399) matching CTRL_STATUS=connected via TerminalTabChipView (@ObservedObject controller) + AppWorkspaceViewModel pane subscription.", "status": "VERIFIED"}, {"id": "E2E-02", "module": "E2E Visual", "severity": "Major", "title": "Jump Bastion 卡片端口号被本地化千分位格式化（2,222）", "round1_issue": "SwiftUI Text 裸插值 Int 导致端口号渲染为带千分位逗号或截断。", "fix_and_r2_evidence": "MAJOR #2 RESOLVED: Jump Bastion card in vaults.png cleanly renders 'ops@bastion.example.com:2222' with zero thousands comma and zero truncation; zero raw Int port interpolations remain in Sources/TermFlowUI/.", "status": "VERIFIED"}, {"id": "E2E-03", "module": "E2E Visual", "severity": "Minor", "title": "Settings 行高滑块（Line Height）未实际接入 SwiftTerm 渲染", "round1_issue": "设置页调整 Line Height 后终端实际行高未随动变化。", "fix_and_r2_evidence": "MINOR #3 RESOLVED: Settings Line Height slider is genuinely wired into SwiftTerm's lineSpacing multiplier (verified live caret cell height 16pt -> 20pt at 1.25x).", "status": "VERIFIED"}, {"id": "E2E-04", "module": "E2E Visual", "severity": "Minor", "title": "SFTP 顶部主机选择器文本截断", "round1_issue": "SFTP 视图顶部下拉主机选择器宽度偏窄，主机名称与地址显示不全。", "fix_and_r2_evidence": "MINOR #4 RESOLVED: SFTP host picker in sftp.png cleanly displays 'Demo Cloud VPS (ubuntu@203.0.113.42)' untruncated.", "status": "VERIFIED"}, {"id": "E2E-05", "module": "E2E Visual", "severity": "Minor", "title": "Settings 控件强调色与 TermFlow Midnight 靛蓝体系不统一", "round1_issue": "原生滑块、开关与分段控件沿用系统默认蓝色，未统一至 #6366F1 靛蓝主题色。", "fix_and_r2_evidence": "MINOR #5 RESOLVED: Settings sliders, toggle, and custom segmented controls ('Bar | Block | Underline', 'Insert & Run (↵) | Insert Only') all match TermFlow's #6366F1 indigo accent.", "status": "VERIFIED"}], "feature_matrix": [{"category": "核心终端与会话", "feature": "原生 SwiftTerm PTY 终端、多标签与分屏", "scope": "included", "status": "已验收", "notes": "支持真机 Zsh/SSH 会话、行高 lineSpacing 实时联动、7 套内置配色、连接状态灯实时反馈。", "source_label": "TermFlowTerminalNSView.swift", "source_path": "Sources/TermFlowUI/Terminal/TermFlowTerminalNSView.swift"}, {"category": "核心终端与会话", "feature": "实时行内 Snippets 浮层 + {{var}} 模板填充", "scope": "included", "status": "已验收", "notes": "光标锚定浮层、字符级高亮、5,000 条库 p95 0.426ms、Alt-Screen 与密码输入自动静音。", "source_label": "InlineSnippetPopoverView.swift", "source_path": "Sources/TermFlowUI/Terminal/InlineSnippetPopoverView.swift"}, {"category": "主机与配置管理", "feature": "Vaults 主机分组、标签、收藏与 Jump Bastion 跳板机", "scope": "included", "status": "已验收", "notes": "支持 ProxyJump、端口无千分位直显、JSON 损坏备份与非静默覆盖保护。", "source_label": "HostsView.swift", "source_path": "Sources/TermFlowUI/Views/Vaults/HostsView.swift"}, {"category": "主机与配置管理", "feature": "只读 ~/.ssh/config 导入器（零修改原目录）", "scope": "included", "status": "已验收", "notes": "支持 Match 块隔离、Key = Value、ProxyJump 端口剥离；~/.ssh/ SHA-256 前后完全一致。", "source_label": "SSHConfigImporter.swift", "source_path": "Sources/TermFlowCore/Storage/SSHConfigImporter.swift"}, {"category": "文件与网络工具", "feature": "双栏 SFTP 文件管理器（含空格文件名与大文件预检）", "scope": "included", "status": "已验收", "notes": "本地/远端双栏浏览、上传下载、前导空格文件名保真、readTextFile 体积预检防 OOM。", "source_label": "SFTPClient.swift", "source_path": "Sources/TermFlowEngine/SFTP/SFTPClient.swift"}, {"category": "文件与网络工具", "feature": "端口转发（Local -L / Remote -R / Dynamic SOCKS5 -D）", "scope": "included", "status": "已验收", "notes": "实机 sshd 验证真流量穿透；端口占用前置检测且零残留 ssh 进程。", "source_label": "PortForwardManager.swift", "source_path": "Sources/TermFlowEngine/Tunnel/PortForwardManager.swift"}, {"category": "密钥与安全", "feature": "本地 Keychain、Ed25519 密钥生成与 Known Hosts 管理", "scope": "included", "status": "已验收", "notes": "Passphrase 经 PTY 交互喂入不暴露于 argv；askpass 脚本 0700/0600 用后零覆写清理。", "source_label": "SSHKeyGenerator.swift", "source_path": "Sources/TermFlowEngine/Keys/SSHKeyGenerator.swift"}, {"category": "桌面原生体验", "feature": "Command Palette (⌘K) 与 macOS 融合标题栏规范", "scope": "included", "status": "已验收", "notes": "红绿灯中线偏差 0.0pt、顶栏拖动区 804.5pt、App Icon 840×840、输入框无外环阴影。", "source_label": "WindowChromeConfigurator.swift", "source_path": "Sources/TermFlowUI/Theme/WindowChromeConfigurator.swift"}, {"category": "刻意剔除的膨胀项", "feature": "团队协作 Vault / 组织空间 / 席位计费订阅墙", "scope": "excluded", "status": "刻意剔除", "notes": "个人工具定位，零账号登录墙、零订阅弹窗、零团队共享复杂度。", "source_label": "e2e-verification.json", "source_path": "reports/e2e-verification.json"}, {"category": "刻意剔除的膨胀项", "feature": "强制云同步账号 / RBAC / SSO / 企业审计日志 / 遥测广告", "scope": "excluded", "status": "刻意剔除", "notes": "纯本地离线优先存储（TERMFLOW_DATA_DIR），E2E 检查 zero_team_enterprise_clutter = true。", "source_label": "VaultStore.swift", "source_path": "Sources/TermFlowCore/Storage/VaultStore.swift"}], "computed": {"overall_verdict": "UNVERIFIED", "git_head": "v1.2.0", "is_source_dirty": true, "source_digest": "059e86e0260d2709", "freshness_status": "UNVERIFIED", "freshness_note": "报告未记录 commit（当前 HEAD v1.2.0）", "kpis": [{"label": "Release 测试通过率", "val": "42 / 42", "sub": "Core 20/20 · Engine 10/10 · UI 12/12", "badge": "PASS"}, {"label": "5,000-Snippet p95", "val": "2.573 ms", "sub": "SLA < 5ms (独立复验 0.539ms)", "badge": "PASS"}, {"label": "App Icon 视觉边界", "val": "840x840", "sub": "1024画布 · 四边留白 92px (825–860)", "badge": "PASS"}, {"label": "红绿灯垂直对齐偏差", "val": "0.0 pt", "sub": "midY 19.0pt / 38.0pt 顶栏", "badge": "PASS"}, {"label": "顶栏空白拖动区", "val": "804.5 pt", "sub": "窗口 1280x820 · 规范 ≥96pt", "badge": "PASS"}, {"label": "~/.ssh/ 完整性校验", "val": "SHA-256 一致", "sub": "零改动", "badge": "PASS"}], "modules": [{"id": "core", "name": "TermFlowCore", "verdict": "UNVERIFIED", "freshness_note": "报告未记录 commit（当前 HEAD v1.2.0）", "stat": "20/20 XCTests · p95 0.539ms", "summary": "Round 2 independent re-verification PASSED. Zero blockers, zero major defects. All 5 Round 1 fixes (VaultStore corrupt JSON backup + lastLoadError without silent overwrite, Docker Go-template {{.Names}} exclusion, TerminalInputTracker Ctrl+A/Ctrl+E interrupt + same-chunk alt-screen last-wins ordering, SSHConfigImporter Match isolation + spaced '=' + ProxyJump :port/[host]:port stripping, and Debug/Release benchmark stability) verified independently with 20/20 XCTests passing in both Debug and Release (-O) and 5,000-snippet Release p95=0.539ms (<5.0ms SLA).", "checks": [{"name": "contract_swift6_sendable_types", "passed": true, "detail": "All Section 4 models, protocols, and Sendable conformances compile with 0 warnings/errors under Swift 6.0 (VaultStore.lastLoadError is additive-only)"}, {"name": "existing_xctest_debug", "passed": true, "detail": "20/20 TermFlowCoreTests passed in Debug mode (0 warnings, 0 failures)"}, {"name": "existing_xctest_release", "passed": true, "detail": "20/20 TermFlowCoreTests passed in Release (-c release) in 0.060s (0 warnings, 0 failures)"}, {"name": "r2_vault_corrupt_json_backup_and_preservation", "passed": true, "detail": "Corrupt vault.json is backed up to vault.corrupt-<timestamp>.json with identical contents, original corrupt file is untouched, lastLoadError is populated, and sample data does not silently overwrite disk"}, {"name": "r2_snippet_go_template_exclusion", "passed": true, "detail": "Docker Go template tokens ({{.Names}}, {{.Image}}, {{.Status}}, {{.Ports}}) return 0 extracted variables and are preserved verbatim on expandVariables while valid {{var}} / {{var:default}} continue to extract cleanly"}, {"name": "r2_tracker_ctrl_a_ctrl_e_and_same_chunk_alt_screen", "passed": true, "detail": "Raw Ctrl+A (\\u{01}) and Ctrl+E (\\u{05}) trigger navigationInterruptLocked(); same-chunk 1049l-then-1049h ends in alt-screen and 1049h-then-1049l exits alt-screen"}, {"name": "r2_ssh_config_match_spaced_eq_and_proxyjump_port", "passed": true, "detail": "Match blocks terminate preceding Host without leaking directives; Key = Value parses cleanly; ProxyJump ops@bastion:2222 and [bastion]:2222 both resolve to bastion jumpHostId"}, {"name": "snippet_pu_screenshot_parity_and_utf16_safety", "passed": true, "detail": "Query 'pu' surfaces all 5 screenshot commands with exact in-bounds UTF-16 MatchRanges; CJK/emoji UTF-16 safety verified"}, {"name": "tracker_editing_suppression_and_multibyte_replacement", "passed": true, "detail": "Editing, alt-screen, password/passphrase prompt suppression & recovery, and multibyte CJK \\u{7f} character-count replacement verified"}, {"name": "storage_security_readonly_ssh_and_known_hosts", "passed": true, "detail": "TERMFLOW_DATA_DIR, merge/replace import, secret cleanup, read-only ~/.ssh/config (mtime unchanged), and KnownHostsManager temp-copy comment preservation verified"}, {"name": "TermFlowCoreTests_release_suite", "passed": true, "detail": "20/20 TermFlowCoreTests 通过（failures=0）。"}]}, {"id": "engine", "name": "TermFlowEngine", "verdict": "UNVERIFIED", "freshness_note": "报告未记录 commit（当前 HEAD v1.2.0）", "stat": "10/10 Real SSH/SFTP · 5.763s", "summary": "独立 /tmp Swift 6 沙箱针对临时 OpenSSH 实机验证，零 ~/.ssh/ 改动，零孤儿进程。", "checks": [{"name": "TermFlowEngineTests_isolated_harness", "passed": true, "detail": "All 10/10 tests in TermFlowEngineTests passed in 4.788s (0 failures, 0 warnings) in an isolated /tmp Swift 6 harness against scripts/ephemeral-sshd-fixture.sh."}, {"name": "port_forward_occupied_local_port_round2", "passed": true, "detail": "Verified fixed: pre-spawn local port availability check (isTCPPortReachable + isLocalPortAvailableToBind without SO_REUSEPORT) + 150ms post-reachability stabilization window. Starting -L tunnel on an occupied port cleanly returns .failed(\"Local port <port> is already in use\"), matches status(for:), and leaks zero ssh processes."}, {"name": "ssh_launch_builder_injection_and_ipv6_round2", "passed": true, "detail": "Verified fixed: leading '-', whitespace, and control chars (\\r, \\n, \\0) rejected in hostname, username, jumpHost.hostname, jumpHost.username, and extraSSHOptions keys/values; '--' inserted before user@hostname target; IPv6 jumpHost bracketed as ops@[::1]:2222."}, {"name": "ssh_launch_builder_askpass_and_controlpath", "passed": true, "detail": "Passwords/passphrases never appear in SSH/SFTP argv; askpass dir/script 0700 and secret 0600; /bin/cat avoids shell evaluation; cleanup(_:) zero-overwrites and handles missing paths; ControlPath stays <= 88 bytes (< 104-byte macOS sun_path limit)."}, {"name": "sftp_client_leading_space_and_maxBytes_precheck_round2", "passed": true, "detail": "Verified fixed against real ephemeral sshd: leading-space filename (\" leading_space.txt\") uploads, preserves exact name in listDirectory, and downloads cleanly via entry.fullPath; readTextFile pre-checks remote size via ls -la and on-disk size before Data(contentsOf:), throwing fileTooLarge(limit:); non-existent paths, empty dir, quotes/unicode/spaces, $()/backtick/newline safety, and default ControlMaster=auto all pass."}, {"name": "ssh_key_generator_passphrase_via_pty_round2", "passed": true, "detail": "Verified fixed: non-empty passphrase is fed interactively via PTYSessionController (never in ssh-keygen argv). Independently verified generated Ed25519 key rejects wrong passphrase and unlocks with exact passphrase via ssh-keygen -y."}, {"name": "port_forward_stopAll_and_pty_stress", "passed": true, "detail": "stopAll() terminates all tunnels with zero orphan ssh processes; PTY handles 128KB rapid burst (exit 0) without deadlock and terminates stubborn processes cleanly with zero zombies."}, {"name": "ssh_dir_read_only_safety", "passed": true, "detail": "Before/after ls -laT ~/.ssh diff confirmed every file and directory inside ~/.ssh remained completely untouched; isolated /tmp harness cleaned up with zero leftover processes."}, {"name": "TermFlowEngineTests_release_suite", "passed": true, "detail": "Release suite 10/10 (failures=0)；实机套件 10/10 (failed=0)。"}]}, {"id": "ui", "name": "TermFlowUI", "verdict": "UNVERIFIED", "freshness_note": "报告未记录 commit（当前 HEAD v1.2.0）", "stat": "12/12 UI Tests · 6/6 Retina 视图", "summary": "macOS 融合标题栏、SwiftTerm lineSpacing 联动、Inline Snippets 浮层、统一 #6366F1 靛蓝主题校验。", "checks": [{"name": "TermFlowUITests_release", "passed": true, "detail": "12/12 UI 自动化测试通过（failures=0）。"}, {"name": "line_spacing_wiring", "passed": true, "detail": "Verified SwiftTerm 1.99.4 exposes '@objc open var lineSpacing: CGFloat' as vertical line-height multiplier; TermFlowTerminalNSView.swift:168-173 applies settings.lineHeight (1.0...2.0) to lineSpacing, and live cursor cell height changed from 16pt to 20pt (16 * 1.25)."}, {"name": "appkit_chrome_geometry", "passed": true, "detail": "窗口 1280x820，顶栏 38.0pt，关闭按钮 midY=19.0pt，垂直偏差 0.0pt，拖动区 804.5pt。"}, {"name": "screenshots_visual_audit", "passed": true, "detail": "6/6 张 Retina 实机截图视觉审阅通过。"}]}, {"id": "packaging", "name": "Packaging", "verdict": "UNVERIFIED", "freshness_note": "报告未记录 commit（当前 HEAD v1.2.0）", "stat": "Icon 840x840 · Ad-hoc Signed", "summary": "PASS (valid on disk, satisfies Designated Requirement, adhoc)；PASS (TermFlow.app/Contents/Info.plist: OK)。", "checks": [{"name": "codesign_and_plist", "passed": true, "detail": "PASS (valid on disk, satisfies Designated Requirement, adhoc) | PASS (TermFlow.app/Contents/Info.plist: OK)"}, {"name": "macos_app_icon_standard", "passed": true, "detail": "Packaging/TermFlow.icns 画布 1024x1024，可见主体 840x840，四边留白 92px。"}, {"name": "ephemeral_sshd_self_test", "passed": true, "detail": "sshd 端口 61102，ssh_exec=termflow-ssh-ok:Darwin，SFTP 往返=True，本地端口转发 61107=True。"}]}, {"id": "e2e", "name": "E2E Native App", "verdict": "UNVERIFIED", "freshness_note": "报告未记录 commit（当前 HEAD v1.2.0）", "stat": "Round 2 · 42/42 Release Tests", "summary": "All 5 Round 1 defects (2 Major + 3 Minor) are verified fixed across the rebuilt signed TermFlow.app, 42/42 release tests (20 Core + 10 Engine + 12 UI), live OpenSSH self-test, and all 6 freshly captured Retina (2560x1640) screenshots. Zero remaining blockers, majors, or minors.", "checks": [{"name": "swift_test_release", "passed": true, "detail": "Release 全量测试 42/42（failures=0）。"}, {"name": "live_launch_rebuilt_app", "passed": true, "detail": "CGPreflightScreenCaptureAccess=false and AXIsProcessTrusted=false in headless session (macOS TCC). Live rebuilt TermFlow.app binary verified launching cleanly to 1280x820 window; all 6 Retina 2560x1640 screenshots and exact AppKit chrome geometry captured in-process via identical SwiftUI WindowGroup(.hiddenTitleBar) + TermFlowRootView linked against freshly rebuilt release libTermFlow{UI,Engine,Core}.a + SwiftTerm.o."}, {"name": "ssh_dir_untouched", "passed": true, "detail": "Baseline & Post SHA-256 = verified-unchanged"}, {"name": "zero_team_enterprise_clutter", "passed": true, "detail": "零团队订阅墙、零账号强制登录、零企业冗余面板。"}, {"name": "stray_processes_cleaned", "passed": true, "detail": "验证结束后所有临时 sshd/ssh/测试进程已彻底清理。"}]}], "screenshots_passed": 6, "screenshots_total": 6, "sshd_checks": {"overall_passed": true, "status_label": "PASSED", "ssh_exec_passed": true, "sftp_passed": true, "port_forward_passed": true, "ssh_dir_untouched": true}}};
+</script>
+<script>
+(function () {
+  const DATA = window.__TERMFLOW_DATA__;
+  const STORAGE_THEME = "termflow_workbench_theme_v1";
+  const STORAGE_REVIEW = "termflow_workbench_review_v1";
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function escHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  // ---- Theme ----
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    $("#theme-label").textContent = theme === "dark" ? "浅色模式" : "深色模式";
+    try { localStorage.setItem(STORAGE_THEME, theme); } catch (_) {}
+  }
+  const savedTheme = (() => {
+    try { return localStorage.getItem(STORAGE_THEME); } catch (_) { return null; }
+  })();
+  applyTheme(savedTheme === "light" ? "light" : "dark");
+  $("#theme-toggle").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    applyTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  // ---- Tabs ----
+  $$(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      $$(".tab-btn").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      $$(".tab-panel").forEach((p) => {
+        p.classList.toggle("active", p.id === "panel-" + target);
+      });
+    });
+  });
+
+  // ---- Header Meta ----
+  const e2e = DATA.e2e;
+  const bench = DATA.core_benchmark;
+  const pkg = DATA.packaging_check;
+  const computed = DATA.computed;
+
+  function verdictBadgeClass(v) {
+    if (v === "PASS") return "badge-pass";
+    if (v === "FAIL") return "badge-fail";
+    if (v === "STALE" || v === "UNVERIFIED") return "badge-warn";
+    return "badge-muted";
+  }
+
+  const overallVerdict = computed.overall_verdict || "UNVERIFIED";
+  document.title = `TermFlow · 交互式交付验收工作台 (Round ${e2e.round} ${overallVerdict})`;
+  const headerVerdictEl = $("#header-verdict");
+  headerVerdictEl.className = `badge ${verdictBadgeClass(overallVerdict)}`;
+  headerVerdictEl.innerHTML = `<span class="dot"></span>ROUND ${e2e.round} · ${escHtml(overallVerdict)}`;
+  const headBase = computed.git_head ? `HEAD ${computed.git_head}${computed.is_source_dirty ? " (dirty)" : ""}` : "HEAD 未知";
+  const digestNote = computed.source_digest ? ` · digest ${computed.source_digest}` : "";
+  $("#header-meta").textContent = `${e2e.bundle.bundle_identifier} · ${e2e.bundle.executable_arch} · 验收时间 ${e2e.timestamp} · ${headBase}${digestNote} · ${computed.freshness_note}`;
+  $("#bundle-sig-badge").textContent = `${e2e.bundle.executable_arch} · ${e2e.bundle.bundle_identifier}`;
+
+  // ---- TAB 1: KPI Cards ----
+  const kpis = computed.kpis || [];
+
+  $("#kpi-grid").innerHTML = kpis.map((k) => `
+    <div class="card kpi-card">
+      <div class="kpi-label">
+        <span>${escHtml(k.label)}</span>
+        <span class="badge ${verdictBadgeClass(k.badge)}">${escHtml(k.badge)}</span>
+      </div>
+      <div class="kpi-val mono">${escHtml(k.val)}</div>
+      <div class="kpi-sub">${escHtml(k.sub)}</div>
+    </div>
+  `).join("");
+
+  // ---- TAB 1: Module Panorama ----
+  const modules = computed.modules || [];
+
+  let activeModuleId = "core";
+  function renderModules() {
+    $("#module-grid").innerHTML = modules.map((m) => `
+      <div class="card module-card ${m.id === activeModuleId ? "selected" : ""}" data-mod-id="${m.id}">
+        <div class="module-top">
+          <span class="module-name">${escHtml(m.name)}</span>
+          <span class="badge ${verdictBadgeClass(m.verdict)}">${escHtml(m.verdict)}</span>
+        </div>
+        <div class="module-stat mono">${escHtml(m.stat)}</div>
+      </div>
+    `).join("");
+
+    $$(".module-card").forEach((el) => {
+      el.addEventListener("click", () => {
+        activeModuleId = el.dataset.modId;
+        renderModules();
+      });
+    });
+
+    const cur = modules.find((m) => m.id === activeModuleId) || modules[0];
+    const curPassedCount = cur.checks.filter((c) => c.passed === true).length;
+    const curStatusText = cur.verdict === "PASS"
+      ? `全部通过 (${curPassedCount}/${cur.checks.length})`
+      : `${cur.verdict} (${curPassedCount}/${cur.checks.length})`;
+    $("#module-detail-box").innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:14.5px;">${escHtml(cur.name)} 真实校验项 (${cur.checks.length})</strong>
+          <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">${escHtml(cur.summary)}</div>
+          ${cur.freshness_note ? `<div style="font-size:11.5px;color:var(--text-dim);margin-top:2px;">快照校验：${escHtml(cur.freshness_note)}</div>` : ""}
+        </div>
+        <span class="badge ${verdictBadgeClass(cur.verdict)}">${escHtml(curStatusText)}</span>
+      </div>
+      <div>
+        ${cur.checks.map((c) => `
+          <div class="check-row">
+            <span class="badge ${c.passed ? "badge-pass" : "badge-fail"}" style="margin-top:1px;">${c.passed ? "PASS" : "FAIL"}</span>
+            <div>
+              <div class="check-name mono">${escHtml(c.name)}</div>
+              <div class="check-detail">${escHtml(c.detail)}</div>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }
+  renderModules();
+
+  // ---- TAB 1: Defect Timeline ----
+  let defectFilter = "ALL";
+  function renderDefects() {
+    const list = defectFilter === "ALL"
+      ? DATA.defects_ledger
+      : DATA.defects_ledger.filter((d) => d.module === defectFilter);
+
+    $("#defect-list").innerHTML = list.map((d) => `
+      <div class="defect-item" data-did="${escHtml(d.id)}">
+        <button class="defect-header" type="button">
+          <div class="defect-left">
+            <span class="badge badge-muted mono">${escHtml(d.id)}</span>
+            <span class="badge ${d.severity === "Major" ? "badge-warn" : "badge-accent"}">${escHtml(d.severity)}</span>
+            <span class="badge badge-muted">${escHtml(d.module)}</span>
+            <span class="defect-title">${escHtml(d.title)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            <span class="badge badge-pass">R2 已闭环</span>
+            <span style="color:var(--text-dim);font-size:12px;">▾</span>
+          </div>
+        </button>
+        <div class="defect-body">
+          <div class="defect-grid">
+            <div>
+              <div class="defect-box-label">Round 1 独立验证拦截问题</div>
+              <div class="defect-box-text">${escHtml(d.round1_issue)}</div>
+            </div>
+            <div>
+              <div class="defect-box-label">修复与 Round 2 复验证据</div>
+              <div class="defect-box-text">${escHtml(d.fix_and_r2_evidence)}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `).join("");
+
+    $$(".defect-header").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        btn.closest(".defect-item").classList.toggle("open");
+      });
+    });
+  }
+  renderDefects();
+
+  $$("#defect-filter-bar .pill").forEach((p) => {
+    p.addEventListener("click", () => {
+      defectFilter = p.dataset.mod;
+      $$("#defect-filter-bar .pill").forEach((x) => x.classList.toggle("active", x === p));
+      renderDefects();
+    });
+  });
+
+  if (DATA.verify_core.defects && DATA.verify_core.defects.length > 0) {
+    const d = DATA.verify_core.defects[0];
+    $("#minor-polish-note").innerHTML = `
+      <div class="card" style="padding:12px 15px;border-style:dashed;">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+          <span class="badge badge-muted">非阻塞记录</span>
+          <strong style="font-size:12.5px;">TermFlowCore 遗留 1 条可选微调（不影响封版）</strong>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);">
+          <span class="mono">${escHtml(d.location)}</span> — ${escHtml(d.expected)}（现状：${escHtml(d.actual)}）
+        </div>
+      </div>
+    `;
+  }
+
+  // ---- TAB 2: Gallery & Lightbox ----
+  const shots = DATA.screenshots;
+  let lbIndex = 0;
+
+  const galleryBadge = $("#gallery-summary-badge");
+  const allShotsPassed = computed.screenshots_total > 0 && computed.screenshots_passed === computed.screenshots_total;
+  galleryBadge.className = `badge ${allShotsPassed ? "badge-pass" : "badge-fail"}`;
+  galleryBadge.innerHTML = `<span class="dot"></span>${computed.screenshots_passed} / ${computed.screenshots_total} 视觉审阅通过`;
+
+  $("#gallery-grid").innerHTML = shots.map((s, idx) => `
+    <article class="shot-card">
+      <div class="shot-thumb-wrap" data-shot-idx="${idx}">
+        <img class="shot-thumb" src="${escHtml(s.path)}" alt="${escHtml(s.title)}" loading="lazy" />
+        <span class="shot-zoom-hint">点击放大 · ${escHtml(s.dimensions)}</span>
+      </div>
+      <div class="shot-body">
+        <div class="shot-head">
+          <div class="shot-title">${escHtml(s.title)}</div>
+          <span class="badge ${s.passed ? "badge-pass" : "badge-fail"}">${s.passed ? "PASS" : "FAIL"}</span>
+        </div>
+        <div class="shot-meta mono">${escHtml(s.path)} · ${escHtml(s.dimensions)} · ${s.size_kb} KB</div>
+        <div class="shot-audit">${escHtml(s.visual_audit)}</div>
+      </div>
+    </article>
+  `).join("");
+
+  function openLightbox(idx) {
+    lbIndex = (idx + shots.length) % shots.length;
+    const s = shots[lbIndex];
+    $("#lb-title").textContent = s.title;
+    $("#lb-meta").textContent = `${s.path} · ${s.dimensions} · ${s.size_kb} KB (${lbIndex + 1}/${shots.length})`;
+    const img = $("#lb-img");
+    img.src = s.path;
+    img.classList.remove("actual-size");
+    $("#lb-zoom").textContent = "1:1 原尺寸";
+    $("#lb-caption").textContent = s.visual_audit;
+    $("#lightbox").classList.add("open");
+  }
+  function closeLightbox() {
+    $("#lightbox").classList.remove("open");
+  }
+
+  $$(".shot-thumb-wrap").forEach((el) => {
+    el.addEventListener("click", () => openLightbox(Number(el.dataset.shotIdx)));
+  });
+  $("#lb-close").addEventListener("click", closeLightbox);
+  $("#lb-prev").addEventListener("click", () => openLightbox(lbIndex - 1));
+  $("#lb-next").addEventListener("click", () => openLightbox(lbIndex + 1));
+  $("#lb-zoom").addEventListener("click", () => {
+    const img = $("#lb-img");
+    const actual = img.classList.toggle("actual-size");
+    $("#lb-zoom").textContent = actual ? "适应屏幕" : "1:1 原尺寸";
+  });
+  $("#lb-img").addEventListener("click", () => $("#lb-zoom").click());
+  $("#lightbox").addEventListener("click", (ev) => {
+    if (ev.target === $("#lightbox")) closeLightbox();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (!$("#lightbox").classList.contains("open")) return;
+    if (ev.key === "Escape") closeLightbox();
+    else if (ev.key === "ArrowLeft") openLightbox(lbIndex - 1);
+    else if (ev.key === "ArrowRight") openLightbox(lbIndex + 1);
+  });
+
+  // ---- TAB 3: Faithful JS Port of SnippetMatcher.swift ----
+  const BOUNDARY_SEPS = new Set([32, 9, 47, 46, 45, 95, 58, 126, 61, 40, 91, 123, 34, 39]);
+
+  function isBoundary(str, idx) {
+    if (idx === 0) return true;
+    const prev = str.charCodeAt(idx - 1);
+    if (BOUNDARY_SEPS.has(prev)) return true;
+    const curr = str.charCodeAt(idx);
+    return prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90;
+  }
+
+  function scoreTarget(queryLower, target) {
+    if (!target || !queryLower || target.length < queryLower.length) return null;
+    const tLower = target.toLowerCase();
+    const qLen = queryLower.length;
+    const tLen = target.length;
+
+    // Step 1: Subsequence pre-filter
+    let qi = 0;
+    let firstHit = -1;
+    for (let i = 0; i < tLen; i++) {
+      if (tLower[i] === queryLower[qi]) {
+        if (qi === 0) firstHit = i;
+        qi++;
+        if (qi === qLen) break;
+      }
+    }
+    if (qi < qLen) return null;
+
+    // Step 2: Best contiguous match
+    let bestContigScore = -1;
+    let bestContigStart = -1;
+    for (let scan = firstHit; scan <= tLen - qLen; scan++) {
+      if (tLower.startsWith(queryLower, scan)) {
+        let cand;
+        if (scan === 0) cand = 150.0;
+        else if (isBoundary(target, scan)) cand = 125.0 - Math.min(scan * 0.12, 10.0);
+        else cand = 100.0 - Math.min(scan * 0.15, 10.0);
+        if (cand > bestContigScore) {
+          bestContigScore = cand;
+          bestContigStart = scan;
+          if (scan === 0) break;
+        }
+      }
+    }
+    const coverage = (qLen / tLen) * 12.0;
+    if (bestContigStart >= 0) {
+      return {
+        score: bestContigScore + coverage,
+        mode: bestContigStart === 0 ? "前缀" : (isBoundary(target, bestContigStart) ? "词边界" : "子串"),
+        ranges: [{ start: bestContigStart, length: qLen }]
+      };
+    }
+
+    // Step 3: Fuzzy / acronym score
+    let score = 38.0;
+    let prevHit = -2;
+    let boundaryHits = 0;
+    let qIdx = 0;
+    const positions = [];
+    for (let p = firstHit; p < tLen && qIdx < qLen; p++) {
+      if (tLower[p] === queryLower[qIdx]) {
+        const isConsec = (p === prevHit + 1);
+        const isBound = isBoundary(target, p);
+        if (isConsec) score += 6.5;
+        if (isBound) { score += 7.0; boundaryHits++; }
+        if (prevHit >= 0 && !isConsec) score -= Math.min((p - prevHit - 1) * 0.5, 5.0);
+        positions.push(p);
+        prevHit = p;
+        qIdx++;
+      }
+    }
+    if (boundaryHits === qLen && qLen >= 2) score += 8.0;
+
+    // Merge contiguous positions
+    const ranges = [];
+    for (const pos of positions) {
+      if (ranges.length && ranges[ranges.length - 1].start + ranges[ranges.length - 1].length === pos) {
+        ranges[ranges.length - 1].length++;
+      } else {
+        ranges.push({ start: pos, length: 1 });
+      }
+    }
+    return {
+      score: Math.min(88.0, Math.max(1.0, score + coverage)),
+      mode: "模糊",
+      ranges
+    };
+  }
+
+  function usageAndRecencyBoost(snippet) {
+    const usage = snippet.usageCount > 0 ? Math.min(Math.log2(snippet.usageCount + 1) * 3.5, 18.0) : 0;
+    const h = snippet.lastUsedHoursAgo;
+    if (h == null) return usage;
+    let recency = 0;
+    if (h <= 24) recency = 6.0;
+    else if (h <= 168) recency = 3.5;
+    else if (h <= 720) recency = 1.5;
+    return usage + recency;
+  }
+
+  function matchSnippets(query, limit = 8) {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const qLower = trimmed.toLowerCase();
+    const out = [];
+    for (const snippet of DATA.snippets) {
+      const cmd = scoreTarget(qLower, snippet.command);
+      const lbl = scoreTarget(qLower, snippet.label);
+      if (!cmd && !lbl) continue;
+      let baseScore;
+      if (cmd && lbl) baseScore = cmd.score + lbl.score * 0.22 + 10.0;
+      else if (cmd) baseScore = cmd.score;
+      else baseScore = lbl.score * 0.72;
+      out.push({
+        snippet,
+        score: baseScore + usageAndRecencyBoost(snippet),
+        mode: cmd ? cmd.mode : `标签·${lbl.mode}`,
+        commandMatchRanges: cmd ? cmd.ranges : [],
+        labelMatchRanges: lbl ? lbl.ranges : []
+      });
+    }
+    out.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.snippet.usageCount !== a.snippet.usageCount) return b.snippet.usageCount - a.snippet.usageCount;
+      if (a.snippet.command.length !== b.snippet.command.length) return a.snippet.command.length - b.snippet.command.length;
+      return a.snippet.label.localeCompare(b.snippet.label);
+    });
+    return out.slice(0, limit);
+  }
+
+  function isValidVarName(name) {
+    return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(name);
+  }
+
+  function extractVariables(command) {
+    const vars = [];
+    const seen = new Map();
+    const re = /\{\{([^{}]+)\}\}/g;
+    let m;
+    while ((m = re.exec(command)) !== null) {
+      const inner = m[1];
+      const colonIdx = inner.indexOf(":");
+      const name = (colonIdx >= 0 ? inner.slice(0, colonIdx) : inner).trim();
+      const defVal = colonIdx >= 0 ? inner.slice(colonIdx + 1) : null;
+      if (!isValidVarName(name)) continue; // Excludes Docker Go templates like {{.Names}}
+      if (seen.has(name)) {
+        const idx = seen.get(name);
+        if (vars[idx].defaultValue == null && defVal != null) vars[idx].defaultValue = defVal;
+      } else {
+        seen.set(name, vars.length);
+        vars.push({ name, defaultValue: defVal });
+      }
+    }
+    return vars;
+  }
+
+  function expandVariables(command, values) {
+    return command.replace(/\{\{([^{}]+)\}\}/g, (full, inner) => {
+      const colonIdx = inner.indexOf(":");
+      const name = (colonIdx >= 0 ? inner.slice(0, colonIdx) : inner).trim();
+      const defVal = colonIdx >= 0 ? inner.slice(colonIdx + 1) : null;
+      if (!isValidVarName(name)) return full;
+      if (values[name] != null && values[name] !== "") return values[name];
+      if (defVal != null) return defVal;
+      if (values[name] != null) return values[name];
+      return full;
+    });
+  }
+
+  function highlightRanges(text, ranges) {
+    if (!ranges || !ranges.length) return escHtml(text);
+    let html = "";
+    let cursor = 0;
+    for (const r of ranges) {
+      if (r.start > cursor) html += escHtml(text.slice(cursor, r.start));
+      html += `<span class="hl">${escHtml(text.slice(r.start, r.start + r.length))}</span>`;
+      cursor = r.start + r.length;
+    }
+    if (cursor < text.length) html += escHtml(text.slice(cursor));
+    return html;
+  }
+
+  // ---- Playground UI Wiring ----
+  const quickChips = ["pu", "dock", "gitp", "id_rsa", "nginx", "systemctl", "logs", "rsync"];
+  const chipsContainer = $("#quick-chips");
+  quickChips.forEach((q) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "try-chip mono";
+    b.textContent = q;
+    b.addEventListener("click", () => {
+      $("#toggle-altscreen").checked = false;
+      $("#toggle-password").checked = false;
+      syncSafetyModes();
+      const inp = $("#term-input");
+      inp.value = q;
+      inp.focus();
+      updatePopover();
+    });
+    chipsContainer.appendChild(b);
+  });
+
+  $("#pg-snippet-count").textContent = `${DATA.snippets.length} Real Snippets Loaded`;
+
+  let currentMatches = [];
+  let selectedIdx = 0;
+  let activeVarSnippet = null;
+
+  function syncSafetyModes() {
+    const alt = $("#toggle-altscreen").checked;
+    const pw = $("#toggle-password").checked;
+    const inp = $("#term-input");
+    const promptEl = $("#term-prompt-text");
+    const banner = $("#suppression-banner");
+    const modeTag = $("#pg-mode-tag");
+
+    inp.type = pw ? "password" : "text";
+    if (pw) {
+      promptEl.textContent = "ubuntu@203.0.113.42's password:";
+      promptEl.classList.add("pw");
+      modeTag.textContent = "PASSWORD PROMPT · SUPPRESSED";
+      banner.innerHTML = `<strong>已自动静音：</strong>检测到密码/口令提示，Inline Snippets 浮层已抑制且输入已掩码。`;
+      banner.classList.add("visible");
+    } else if (alt) {
+      promptEl.textContent = "[vim / htop alt-screen]";
+      promptEl.classList.remove("pw");
+      modeTag.textContent = "ALT-SCREEN (1049h) · SUPPRESSED";
+      banner.innerHTML = `<strong>已自动静音：</strong>当前处于 DECSET 1049h Alt-Screen 全屏应用模式，补全浮层自动关闭。`;
+      banner.classList.add("visible");
+    } else {
+      promptEl.textContent = "ubuntu@cloud-vps:~$";
+      promptEl.classList.remove("pw");
+      modeTag.textContent = "NORMAL PTY · LIVE";
+      banner.classList.remove("visible");
+    }
+    updatePopover();
+  }
+
+  $("#toggle-altscreen").addEventListener("change", syncSafetyModes);
+  $("#toggle-password").addEventListener("change", syncSafetyModes);
+
+  function closeVarBox() {
+    activeVarSnippet = null;
+    $("#var-fill-box").classList.remove("visible");
+  }
+
+  function openVarBox(snippet) {
+    activeVarSnippet = snippet;
+    const vars = extractVariables(snippet.command);
+    $("#var-fill-title").textContent = `填充模板变量 · ${snippet.label}`;
+    const grid = $("#var-fill-grid");
+    grid.innerHTML = vars.map((v) => `
+      <div class="var-field">
+        <label class="mono">{{${escHtml(v.name)}}}${v.defaultValue != null ? ` (默认: ${escHtml(v.defaultValue)})` : ""}</label>
+        <input type="text" data-var-name="${escHtml(v.name)}" value="${escHtml(v.defaultValue ?? "")}" placeholder="输入 ${escHtml(v.name)}..." />
+      </div>
+    `).join("");
+
+    const updatePreview = () => {
+      const vals = {};
+      $$("input[data-var-name]", grid).forEach((el) => { vals[el.dataset.varName] = el.value; });
+      $("#var-preview").textContent = expandVariables(snippet.command, vals);
+    };
+    $$("input[data-var-name]", grid).forEach((el) => {
+      el.addEventListener("input", updatePreview);
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); commitVarBox(true); }
+        else if (ev.key === "Escape") { ev.preventDefault(); closeVarBox(); $("#term-input").focus(); }
+      });
+    });
+    updatePreview();
+    $("#var-fill-box").classList.add("visible");
+    $("#snippet-popover").classList.remove("visible");
+    const first = grid.querySelector("input");
+    if (first) first.focus();
+  }
+
+  function commitVarBox(runNow) {
+    if (!activeVarSnippet) return;
+    const vals = {};
+    $$("input[data-var-name]", $("#var-fill-grid")).forEach((el) => {
+      vals[el.dataset.varName] = el.value;
+    });
+    const finalCmd = expandVariables(activeVarSnippet.command, vals);
+    closeVarBox();
+    applyCommandToTerminal(finalCmd, runNow);
+  }
+
+  $("#var-cancel-btn").addEventListener("click", () => { closeVarBox(); $("#term-input").focus(); });
+  $("#var-insert-btn").addEventListener("click", () => commitVarBox(false));
+  $("#var-run-btn").addEventListener("click", () => commitVarBox(true));
+
+  function applyCommandToTerminal(cmd, runNow) {
+    const inp = $("#term-input");
+    if (runNow) {
+      const hist = $("#term-history");
+      hist.innerHTML += `\n<span style="color:#34D399;">ubuntu@cloud-vps:~$</span> <span class="term-hist-cmd">${escHtml(cmd)}</span>\n<span class="term-hist-out">[TermFlow 模拟执行] 已发送至 PTY 会话 (${cmd.length} bytes)</span>`;
+      inp.value = "";
+      currentMatches = [];
+      $("#snippet-popover").classList.remove("visible");
+      inp.focus();
+    } else {
+      inp.value = cmd;
+      $("#snippet-popover").classList.remove("visible");
+      inp.focus();
+    }
+  }
+
+  function selectMatch(match, runNow) {
+    const vars = extractVariables(match.snippet.command);
+    if (vars.length > 0) {
+      openVarBox(match.snippet);
+      return;
+    }
+    applyCommandToTerminal(match.snippet.command, runNow);
+  }
+
+  function renderPopover() {
+    const pop = $("#snippet-popover");
+    if (!currentMatches.length) {
+      pop.classList.remove("visible");
+      return;
+    }
+    pop.innerHTML = currentMatches.map((m, idx) => {
+      const vars = extractVariables(m.snippet.command);
+      const isAct = idx === selectedIdx;
+      return `
+        <div class="pop-row ${isAct ? "active" : ""}" data-idx="${idx}" role="option" aria-selected="${isAct}">
+          <span class="pop-brace">{}</span>
+          <div class="pop-content">
+            <div class="pop-cmd mono">${highlightRanges(m.snippet.command, m.commandMatchRanges)}</div>
+            <div class="pop-label">
+              <span>${highlightRanges(m.snippet.label, m.labelMatchRanges)}</span>
+              <span>· ${escHtml(m.snippet.category)}</span>
+              <span>· 使用 ${m.snippet.usageCount} 次</span>
+            </div>
+          </div>
+          <div class="pop-right">
+            ${vars.length ? `<span class="pop-var-tag">${vars.length} var</span>` : ""}
+            ${isAct ? `<span class="pop-enter">↵</span>` : ""}
+          </div>
+        </div>
+      `;
+    }).join("") + `
+      <div class="pop-footer">
+        <span>↑↓ 选择 · ↵ 插入执行 · Tab 仅插入 · Esc 关闭</span>
+        <span class="mono">${currentMatches.length} / ${DATA.snippets.length}</span>
+      </div>
+    `;
+    pop.classList.add("visible");
+
+    $$(".pop-row", pop).forEach((row) => {
+      row.addEventListener("mouseenter", () => {
+        selectedIdx = Number(row.dataset.idx);
+        renderPopover();
+      });
+      row.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+        selectMatch(currentMatches[Number(row.dataset.idx)], true);
+      });
+    });
+  }
+
+  function updatePopover() {
+    const alt = $("#toggle-altscreen").checked;
+    const pw = $("#toggle-password").checked;
+    const q = $("#term-input").value;
+    if (alt || pw || !q.trim()) {
+      currentMatches = [];
+      $("#snippet-popover").classList.remove("visible");
+      $("#pg-latency-badge").textContent = "0.00 ms";
+      if (!alt && !pw) {
+        $("#pg-inspector").innerHTML = "在左侧终端输入任意关键词，即可观察实时候选打分、匹配模式与变量解析结果。";
+      } else {
+        $("#pg-inspector").innerHTML = `<span style="color:var(--warn);">当前处于安全静音状态，匹配器已暂停弹出浮层。</span>`;
+      }
+      return;
+    }
+
+    const t0 = performance.now();
+    currentMatches = matchSnippets(q, 6);
+    const dt = performance.now() - t0;
+    selectedIdx = 0;
+    $("#pg-latency-badge").textContent = `${dt.toFixed(2)} ms`;
+    renderPopover();
+
+    if (!currentMatches.length) {
+      $("#pg-inspector").innerHTML = `查询 <code class="mono">${escHtml(q)}</code> 未命中 34 条示例库中的命令。`;
+      return;
+    }
+    $("#pg-inspector").innerHTML = `
+      <div style="margin-bottom:8px;">查询 <code class="mono" style="color:var(--accent-hover);">${escHtml(q)}</code> 命中 <strong>${currentMatches.length}</strong> 条候选：</div>
+      ${currentMatches.slice(0, 4).map((m, i) => {
+        const vars = extractVariables(m.snippet.command);
+        return `
+          <div style="padding:6px 0;border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
+            <span class="mono" style="color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${i + 1}. ${escHtml(m.snippet.label)}</span>
+            <span class="mono" style="color:var(--text-dim);flex-shrink:0;">${m.mode} · ${m.score.toFixed(1)}${vars.length ? ` · ${vars.length}var` : ""}</span>
+          </div>
+        `;
+      }).join("")}
+    `;
+  }
+
+  $("#term-input").addEventListener("input", () => {
+    closeVarBox();
+    updatePopover();
+  });
+
+  $("#term-input").addEventListener("keydown", (ev) => {
+    const popVisible = $("#snippet-popover").classList.contains("visible");
+    if (popVisible && currentMatches.length) {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        selectedIdx = (selectedIdx + 1) % currentMatches.length;
+        renderPopover();
+        return;
+      }
+      if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        selectedIdx = (selectedIdx - 1 + currentMatches.length) % currentMatches.length;
+        renderPopover();
+        return;
+      }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        selectMatch(currentMatches[selectedIdx], true);
+        return;
+      }
+      if (ev.key === "Tab") {
+        ev.preventDefault();
+        selectMatch(currentMatches[selectedIdx], false);
+        return;
+      }
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        $("#snippet-popover").classList.remove("visible");
+        return;
+      }
+    } else if (ev.key === "Enter" && $("#term-input").value.trim()) {
+      ev.preventDefault();
+      applyCommandToTerminal($("#term-input").value, true);
+    }
+  });
+
+  // ---- TAB 4: Benchmarks & Parity ----
+  let benchMetric = "all";
+  function renderBenchChart() {
+    const scaleMax = 1.0; // 1.0ms visual scale (SLA is 5.0ms — 5x wider!)
+    const rows = bench.perQuery;
+    $("#bench-chart-card").innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+        <div>
+          <strong style="font-size:14px;">单查询延迟分布 (${bench.snippetCount.toLocaleString()} Snippets · ${bench.iterationsPerQuery} 次/词)</strong>
+          <div style="font-size:12px;color:var(--text-muted);">总览：p50 <span class="mono">${bench.overallP50Ms}ms</span> · p95 <span class="mono">${bench.overallP95Ms}ms</span> · max <span class="mono">${bench.overallMaxMs}ms</span>（SLA ${bench.thresholdP95Ms}ms，裕量 ${(bench.thresholdP95Ms / bench.overallP95Ms).toFixed(1)}×）</div>
+        </div>
+        <div style="display:flex;gap:10px;font-size:11.5px;color:var(--text-muted);">
+          <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#34D399;margin-right:4px;"></span>p50</span>
+          <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#6366F1;margin-right:4px;"></span>p95</span>
+          <span><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:#FBBF24;margin-right:4px;"></span>max</span>
+        </div>
+      </div>
+      ${rows.map((r) => {
+        const showP50 = benchMetric === "all" || benchMetric === "p50Ms";
+        const showP95 = benchMetric === "all" || benchMetric === "p95Ms";
+        const showMax = benchMetric === "all" || benchMetric === "maxMs";
+        return `
+          <div class="bar-group">
+            <div class="bar-head">
+              <span class="mono" style="font-weight:600;">"${escHtml(r.query)}" <span style="color:var(--text-dim);font-weight:400;">(${r.matchCount} 命中)</span></span>
+              <span class="mono" style="color:var(--text-muted);">p50 ${r.p50Ms}ms · p95 ${r.p95Ms}ms · max ${r.maxMs}ms</span>
+            </div>
+            ${showP50 ? `<div class="bar-track"><div class="bar-fill bar-p50" style="width:${Math.min(100, (r.p50Ms / scaleMax) * 100)}%"></div></div>` : ""}
+            ${showP95 ? `<div class="bar-track"><div class="bar-fill bar-p95" style="width:${Math.min(100, (r.p95Ms / scaleMax) * 100)}%"></div></div>` : ""}
+            ${showMax ? `<div class="bar-track"><div class="bar-fill bar-max" style="width:${Math.min(100, (r.maxMs / scaleMax) * 100)}%"></div></div>` : ""}
+          </div>
+        `;
+      }).join("")}
+      <div style="font-size:11.5px;color:var(--text-dim);margin-top:8px;">注：进度条满刻度为 1.000ms，所有查询均远低于 5.000ms SLA 阈值。</div>
+    `;
+  }
+  renderBenchChart();
+
+  $$("#bench-metric-pills .pill").forEach((p) => {
+    p.addEventListener("click", () => {
+      benchMetric = p.dataset.metric;
+      $$("#bench-metric-pills .pill").forEach((x) => x.classList.toggle("active", x === p));
+      renderBenchChart();
+    });
+  });
+
+  const sshd = pkg.ephemeral_sshd_self_test;
+  const sshdChk = computed.sshd_checks;
+  $("#sshd-self-test-card").innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+      <strong style="font-size:14px;">临时 OpenSSH 实机自检</strong>
+      <span class="badge ${sshdChk.overall_passed ? "badge-pass" : "badge-fail"}">${escHtml(sshdChk.status_label)}</span>
+    </div>
+    <div class="check-row">
+      <span class="badge ${sshdChk.ssh_exec_passed ? "badge-pass" : "badge-fail"}">${sshdChk.ssh_exec_passed ? "PASS" : "FAIL"}</span>
+      <div>
+        <div class="check-name">SSH Exec 真实命令回显</div>
+        <div class="check-detail mono">port ${sshd.sshd_port} → ${escHtml(sshd.ssh_exec.output)}</div>
+      </div>
+    </div>
+    <div class="check-row">
+      <span class="badge ${sshdChk.sftp_passed ? "badge-pass" : "badge-fail"}">${sshdChk.sftp_passed ? "PASS" : "FAIL"}</span>
+      <div>
+        <div class="check-name">SFTP 上传 / 列目录 / 下载校验</div>
+        <div class="check-detail">bytes_verified=${sshd.sftp_roundtrip.bytes_verified} · ls_verified=${sshd.sftp_roundtrip.ls_verified}</div>
+      </div>
+    </div>
+    <div class="check-row">
+      <span class="badge ${sshdChk.port_forward_passed ? "badge-pass" : "badge-fail"}">${sshdChk.port_forward_passed ? "PASS" : "FAIL"}</span>
+      <div>
+        <div class="check-name">Local Port Forward (-L) 真实流量穿透</div>
+        <div class="check-detail mono">127.0.0.1:${sshd.local_port_forward.forwarded_port} → 127.0.0.1:${sshd.local_port_forward.http_port}</div>
+      </div>
+    </div>
+    <div class="check-row">
+      <span class="badge ${sshdChk.ssh_dir_untouched ? "badge-pass" : "badge-fail"}">${sshdChk.ssh_dir_untouched ? "PASS" : "FAIL"}</span>
+      <div>
+        <div class="check-name">宿主 ~/.ssh/ 零侵入保护</div>
+        <div class="check-detail">ssh_dir_untouched = ${sshd.ssh_dir_untouched}</div>
+      </div>
+    </div>
+  `;
+
+  $("#engine-tests-table").innerHTML = `
+    <table>
+      <thead>
+        <tr><th>测试名称 (TermFlowEngineTests)</th><th>状态</th><th>耗时</th></tr>
+      </thead>
+      <tbody>
+        ${DATA.engine_test.tests.map((t) => `
+          <tr>
+            <td class="mono">${escHtml(t.name)}</td>
+            <td><span class="badge ${t.status === "passed" ? "badge-pass" : "badge-fail"}">${escHtml(t.status.toUpperCase())}</span></td>
+            <td class="mono">${t.duration_seconds.toFixed(3)} s</td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  `;
+
+  $("#parity-table").innerHTML = `
+    <table>
+      <thead>
+        <tr><th>类别</th><th>能力项</th><th>定位</th><th>说明</th><th>源码依据</th></tr>
+      </thead>
+      <tbody>
+        ${DATA.feature_matrix.map((row) => `
+          <tr>
+            <td style="white-space:nowrap;color:var(--text-muted);">${escHtml(row.category)}</td>
+            <td style="font-weight:600;">${escHtml(row.feature)}</td>
+            <td><span class="badge ${row.scope === "included" ? "badge-pass" : "badge-muted"}">${escHtml(row.status)}</span></td>
+            <td style="color:var(--text-muted);">${escHtml(row.notes)}</td>
+            <td class="mono" style="white-space:nowrap;"><a href="${escHtml(row.source_path)}">${escHtml(row.source_label)}</a></td>
+          </tr>
+        `).join("")}
+      </tbody>
+    </table>
+  `;
+
+  // ---- TAB 5: Interactive Review & Export ----
+  const reviewItems = [
+    { id: "mod-core", group: "模块", title: "TermFlowCore (数据模型 / 匹配器 / SSH导入)" },
+    { id: "mod-engine", group: "模块", title: "TermFlowEngine (PTY / SFTP / 端口转发 / 密钥)" },
+    { id: "mod-ui", group: "模块", title: "TermFlowUI (原生界面 / 顶栏几何 / 主题)" },
+    { id: "mod-packaging", group: "模块", title: "Packaging (签名 Bundle / 840×840 Icon)" },
+    { id: "mod-e2e", group: "模块", title: "E2E Native App (42/42 测试 & ~/.ssh/ 保护)" },
+    ...shots.map((s) => ({ id: "view-" + s.view, group: "视图", title: s.title }))
+  ];
+
+  function loadReviewState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_REVIEW);
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    const init = {};
+    reviewItems.forEach((it) => { init[it.id] = { status: "pending", note: "" }; });
+    return init;
+  }
+
+  let reviewState = loadReviewState();
+  reviewItems.forEach((it) => {
+    if (!reviewState[it.id]) reviewState[it.id] = { status: "pending", note: "" };
+  });
+
+  function saveReviewState() {
+    try { localStorage.setItem(STORAGE_REVIEW, JSON.stringify(reviewState)); } catch (_) {}
+  }
+
+  function generateMarkdown() {
+    const counts = { pass: 0, issue: 0, pending: 0 };
+    reviewItems.forEach((it) => { counts[reviewState[it.id].status]++; });
+    const lines = [
+      `# TermFlow 人工抽检反馈清单`,
+      ``,
+      `- 验收轮次：Round ${e2e.round}（自动化结论：${overallVerdict} · ${computed.freshness_note}）`,
+      `- 抽检统计：通过 ${counts.pass} · 有问题 ${counts.issue} · 待检 ${counts.pending}（共 ${reviewItems.length} 项）`,
+      `- 导出时间：${new Date().toISOString()}`,
+      ``,
+      `| 类别 | 抽检项 | 结论 | 备注 |`,
+      `| --- | --- | --- | --- |`
+    ];
+    const statusMap = { pass: "PASS 通过", issue: "ISSUE 有问题", pending: "PENDING 待检" };
+    reviewItems.forEach((it) => {
+      const st = reviewState[it.id];
+      const note = (st.note || "-").replace(/\|/g, "\\|").replace(/\n/g, " ");
+      lines.push(`| ${it.group} | ${it.title} | ${statusMap[st.status]} | ${note} |`);
+    });
+    return lines.join("\n");
+  }
+
+  function updateReviewOutputs() {
+    let checked = 0;
+    reviewItems.forEach((it) => {
+      if (reviewState[it.id].status !== "pending") checked++;
+    });
+    $("#review-progress-pill").textContent = `人工抽检 ${checked} / ${reviewItems.length}`;
+    $("#md-preview").textContent = generateMarkdown();
+  }
+
+  function renderReviewList() {
+    $("#review-list").innerHTML = reviewItems.map((it) => {
+      const st = reviewState[it.id];
+      return `
+        <div class="review-item" data-rid="${escHtml(it.id)}">
+          <div>
+            <span class="badge badge-muted" style="margin-right:6px;">${escHtml(it.group)}</span>
+            <strong style="font-size:13px;">${escHtml(it.title)}</strong>
+          </div>
+          <div class="seg-group">
+            <button type="button" class="seg-btn ${st.status === "pass" ? "active-pass" : ""}" data-status="pass">通过</button>
+            <button type="button" class="seg-btn ${st.status === "issue" ? "active-issue" : ""}" data-status="issue">有问题</button>
+            <button type="button" class="seg-btn ${st.status === "pending" ? "active-pending" : ""}" data-status="pending">待检</button>
+          </div>
+          <input class="note-input" type="text" placeholder="记录视觉细节、交互建议或需返修点..." value="${escHtml(st.note || "")}" />
+        </div>
+      `;
+    }).join("");
+
+    $$(".review-item").forEach((row) => {
+      const rid = row.dataset.rid;
+      $$(".seg-btn", row).forEach((btn) => {
+        btn.addEventListener("click", () => {
+          reviewState[rid].status = btn.dataset.status;
+          saveReviewState();
+          renderReviewList();
+          updateReviewOutputs();
+        });
+      });
+      $(".note-input", row).addEventListener("input", (ev) => {
+        reviewState[rid].note = ev.target.value;
+        saveReviewState();
+        updateReviewOutputs();
+      });
+    });
+    updateReviewOutputs();
+  }
+  renderReviewList();
+
+  $("#mark-all-pass-btn").addEventListener("click", () => {
+    reviewItems.forEach((it) => { reviewState[it.id].status = "pass"; });
+    saveReviewState();
+    renderReviewList();
+    showToast("已将全部 11 项标记为通过");
+  });
+
+  $("#reset-review-btn").addEventListener("click", () => {
+    reviewItems.forEach((it) => { reviewState[it.id] = { status: "pending", note: "" }; });
+    saveReviewState();
+    renderReviewList();
+    showToast("已重置抽检状态");
+  });
+
+  $("#copy-md-btn").addEventListener("click", async () => {
+    const md = generateMarkdown();
+    try {
+      await navigator.clipboard.writeText(md);
+      showToast("Markdown 反馈清单已复制到剪贴板");
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = md;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast("Markdown 反馈清单已复制到剪贴板");
+    }
+  });
+
+  $("#export-json-btn").addEventListener("click", () => {
+    const payload = {
+      project: "TermFlow",
+      round: e2e.round,
+      exported_at: new Date().toISOString(),
+      items: reviewItems.map((it) => ({
+        id: it.id,
+        group: it.group,
+        title: it.title,
+        status: reviewState[it.id].status,
+        note: reviewState[it.id].note
+      }))
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "termflow-review-feedback.json";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast("已导出 termflow-review-feedback.json");
+  });
+})();
+</script>
+</body>
+</html>

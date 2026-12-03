@@ -1,0 +1,78 @@
+{
+  "module": "TermFlowCore",
+  "round": 2,
+  "verdict": "PASS",
+  "summary": "Round 2 independent re-verification PASSED. Zero blockers, zero major defects. All 5 Round 1 fixes (VaultStore corrupt JSON backup + lastLoadError without silent overwrite, Docker Go-template {{.Names}} exclusion, TerminalInputTracker Ctrl+A/Ctrl+E interrupt + same-chunk alt-screen last-wins ordering, SSHConfigImporter Match isolation + spaced '=' + ProxyJump :port/[host]:port stripping, and Debug/Release benchmark stability) verified independently with 20/20 XCTests passing in both Debug and Release (-O) and 5,000-snippet Release p95=0.539ms (<5.0ms SLA).",
+  "checks": [
+    {
+      "name": "contract_swift6_sendable_types",
+      "passed": true,
+      "detail": "All Section 4 models, protocols, and Sendable conformances compile with 0 warnings/errors under Swift 6.0 (VaultStore.lastLoadError is additive-only)"
+    },
+    {
+      "name": "existing_xctest_debug",
+      "passed": true,
+      "detail": "20/20 TermFlowCoreTests passed in Debug mode (0 warnings, 0 failures)"
+    },
+    {
+      "name": "existing_xctest_release",
+      "passed": true,
+      "detail": "20/20 TermFlowCoreTests passed in Release (-c release) in 0.060s (0 warnings, 0 failures)"
+    },
+    {
+      "name": "r2_vault_corrupt_json_backup_and_preservation",
+      "passed": true,
+      "detail": "Corrupt vault.json is backed up to vault.corrupt-<timestamp>.json with identical contents, original corrupt file is untouched, lastLoadError is populated, and sample data does not silently overwrite disk"
+    },
+    {
+      "name": "r2_snippet_go_template_exclusion",
+      "passed": true,
+      "detail": "Docker Go template tokens ({{.Names}}, {{.Image}}, {{.Status}}, {{.Ports}}) return 0 extracted variables and are preserved verbatim on expandVariables while valid {{var}} / {{var:default}} continue to extract cleanly"
+    },
+    {
+      "name": "r2_tracker_ctrl_a_ctrl_e_and_same_chunk_alt_screen",
+      "passed": true,
+      "detail": "Raw Ctrl+A (\\u{01}) and Ctrl+E (\\u{05}) trigger navigationInterruptLocked(); same-chunk 1049l-then-1049h ends in alt-screen and 1049h-then-1049l exits alt-screen"
+    },
+    {
+      "name": "r2_ssh_config_match_spaced_eq_and_proxyjump_port",
+      "passed": true,
+      "detail": "Match blocks terminate preceding Host without leaking directives; Key = Value parses cleanly; ProxyJump ops@bastion:2222 and [bastion]:2222 both resolve to bastion jumpHostId"
+    },
+    {
+      "name": "snippet_pu_screenshot_parity_and_utf16_safety",
+      "passed": true,
+      "detail": "Query 'pu' surfaces all 5 screenshot commands with exact in-bounds UTF-16 MatchRanges; CJK/emoji UTF-16 safety verified"
+    },
+    {
+      "name": "tracker_editing_suppression_and_multibyte_replacement",
+      "passed": true,
+      "detail": "Editing, alt-screen, password/passphrase prompt suppression & recovery, and multibyte CJK \\u{7f} character-count replacement verified"
+    },
+    {
+      "name": "storage_security_readonly_ssh_and_known_hosts",
+      "passed": true,
+      "detail": "TERMFLOW_DATA_DIR, merge/replace import, secret cleanup, read-only ~/.ssh/config (mtime unchanged), and KnownHostsManager temp-copy comment preservation verified"
+    }
+  ],
+  "benchmark": {
+    "snippetCount": 5000,
+    "queries": ["pu", "dock", "gitp", "id_rsa", "sync"],
+    "iterationsPerQuery": 25,
+    "targetP95Ms": 5.0,
+    "release": {
+      "p50Ms": 0.368,
+      "p95Ms": 0.539,
+      "maxMs": 0.655
+    }
+  },
+  "defects": [
+    {
+      "severity": "minor",
+      "location": "Sources/TermFlowCore/Snippets/SnippetMatcher.swift:109-118",
+      "repro": "SnippetMatcher.expandVariables(in: \"cp {{file}} {{file:a.txt}}\", values: [:])",
+      "expected": "Optional polish: repeated variable whose default only appears on a later occurrence could expand consistently when values is empty",
+      "actual": "Expanded to 'cp {{file}} a.txt' (non-blocking; callers populating defaults from extractVariables are unaffected)"
+    }
+  ]
+}

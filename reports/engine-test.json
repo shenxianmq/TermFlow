@@ -1,0 +1,63 @@
+{
+  "module": "TermFlowEngine",
+  "timestamp": "2026-12-01T10:29:04Z",
+  "round": 2,
+  "swift_tools_version": "6.0",
+  "status": "passed",
+  "total_tests": 10,
+  "passed": 10,
+  "failed": 0,
+  "duration_seconds": 5.763,
+  "tests": [
+    {
+      "name": "testSSHLaunchBuilderSecurityAndOptions",
+      "status": "passed",
+      "duration_seconds": 0.334
+    },
+    {
+      "name": "testSSHLaunchBuilderOptionInjectionRejectionAndIPv6ProxyJump",
+      "status": "passed",
+      "duration_seconds": 0.007
+    },
+    {
+      "name": "testPTYSessionLocalShellAndResize",
+      "status": "passed",
+      "duration_seconds": 0.094
+    },
+    {
+      "name": "testPTYSessionRealSSHLogin",
+      "status": "passed",
+      "duration_seconds": 1.141
+    },
+    {
+      "name": "testSFTPClientFullOperationsIncludingSpaces",
+      "status": "passed",
+      "duration_seconds": 2.078
+    },
+    {
+      "name": "testSFTPClientLeadingSpaceFilenameAndMaxBytesPrecheck",
+      "status": "passed",
+      "duration_seconds": 0.417
+    },
+    {
+      "name": "testPortForwardManagerLocalTunnelRealTraffic",
+      "status": "passed",
+      "duration_seconds": 1.150
+    },
+    {
+      "name": "testPortForwardManagerOccupiedLocalPortReturnsFailedWithZeroLeaks",
+      "status": "passed",
+      "duration_seconds": 0.270
+    },
+    {
+      "name": "testSSHKeyGeneratorEd25519AndInspect",
+      "status": "passed",
+      "duration_seconds": 0.024
+    },
+    {
+      "name": "testSSHKeyGeneratorWithPassphraseViaPTY",
+      "status": "passed",
+      "duration_seconds": 0.249
+    }
+  ]
+}
