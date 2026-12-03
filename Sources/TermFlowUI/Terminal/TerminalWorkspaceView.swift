@@ -24,77 +24,92 @@ public struct TerminalWorkspaceView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                terminalSubToolbar
-                Rectangle().fill(palette.border).frame(height: 1)
-                ZStack(alignment: .topTrailing) {
-                    SplitNodeContainerView(
-                        tabId: tab.id,
-                        node: tab.rootNode,
-                        activePaneId: tab.activePaneId,
-                        isMultiPane: tab.rootNode.allPaneIds.count > 1,
-                        isTabVisible: isTabVisible,
+        ZStack {
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    terminalSubToolbar
+                    Rectangle().fill(palette.border).frame(height: 1)
+                    ZStack(alignment: .topTrailing) {
+                        SplitNodeContainerView(
+                            tabId: tab.id,
+                            node: tab.rootNode,
+                            activePaneId: tab.activePaneId,
+                            isMultiPane: tab.rootNode.allPaneIds.count > 1,
+                            isTabVisible: isTabVisible,
+                            workspace: workspace,
+                            palette: palette
+                        )
+
+                        if isTabVisible && workspace.isSnippetPickerOpen {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    closeSnippetPicker()
+                                }
+                                .zIndex(39)
+
+                            TerminalSnippetPickerPopoverView(
+                                workspace: workspace,
+                                context: activeSnippetContext,
+                                targetDisplayName: activeHost?.label ?? "本地终端",
+                                palette: palette,
+                                onSelectSnippet: { snippet, execute in
+                                    workspace.isSnippetPickerOpen = false
+                                    workspace.runSnippetInActiveTerminal(snippet, execute: execute)
+                                    DispatchQueue.main.async {
+                                        if workspace.activePaneController?.pendingVariablePrompt == nil {
+                                            workspace.activePaneController?.requestFocus()
+                                        }
+                                    }
+                                },
+                                onClose: {
+                                    closeSnippetPicker()
+                                }
+                            )
+                            .background(ArrowCursorOverlay())
+                            .padding(.top, 8)
+                            .padding(.trailing, 12)
+                            .zIndex(40)
+                        }
+                    }
+                    .onChange(of: isTabVisible) { _, visible in
+                        if !visible && workspace.isSnippetPickerOpen {
+                            workspace.isSnippetPickerOpen = false
+                        }
+                    }
+                    .onChange(of: workspace.isCommandPalettePresented) { _, presented in
+                        if presented && workspace.isSnippetPickerOpen {
+                            workspace.isSnippetPickerOpen = false
+                        }
+                    }
+                }
+
+                if workspace.isSnippetsDrawerOpen {
+                    Rectangle().fill(palette.border).frame(width: 1)
+                    SnippetsInspectorDrawerView(
                         workspace: workspace,
+                        activeHost: activeHost,
+                        activeContext: activeSnippetContext,
                         palette: palette
                     )
-
-                    if isTabVisible && workspace.isSnippetPickerOpen {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                closeSnippetPicker()
-                            }
-                            .zIndex(39)
-
-                        TerminalSnippetPickerPopoverView(
-                            workspace: workspace,
-                            context: activeSnippetContext,
-                            targetDisplayName: activeHost?.label ?? "本地终端",
-                            palette: palette,
-                            onSelectSnippet: { snippet, execute in
-                                workspace.isSnippetPickerOpen = false
-                                workspace.runSnippetInActiveTerminal(snippet, execute: execute)
-                                DispatchQueue.main.async {
-                                    if workspace.activePaneController?.pendingVariablePrompt == nil {
-                                        workspace.activePaneController?.requestFocus()
-                                    }
-                                }
-                            },
-                            onClose: {
-                                closeSnippetPicker()
-                            }
-                        )
-                        .background(ArrowCursorOverlay())
-                        .padding(.top, 8)
-                        .padding(.trailing, 12)
-                        .zIndex(40)
-                    }
-                }
-                .onChange(of: isTabVisible) { _, visible in
-                    if !visible && workspace.isSnippetPickerOpen {
-                        workspace.isSnippetPickerOpen = false
-                    }
-                }
-                .onChange(of: workspace.isCommandPalettePresented) { _, presented in
-                    if presented && workspace.isSnippetPickerOpen {
-                        workspace.isSnippetPickerOpen = false
-                    }
+                    .frame(width: 300)
                 }
             }
+            .background(Color(hex: workspace.activeTheme.backgroundHex))
 
-            if workspace.isSnippetsDrawerOpen {
-                Rectangle().fill(palette.border).frame(width: 1)
-                SnippetsInspectorDrawerView(
-                    workspace: workspace,
-                    activeHost: activeHost,
-                    activeContext: activeSnippetContext,
-                    palette: palette
-                )
-                .frame(width: 300)
+            if isTabVisible {
+                ForEach(tab.rootNode.allPaneIds, id: \.self) { paneId in
+                    if let controller = workspace.paneControllers[paneId] {
+                        TerminalVariablePromptOverlayHostView(
+                            controller: controller,
+                            workspace: workspace,
+                            palette: palette
+                        )
+                        .zIndex(50)
+                    }
+                }
             }
         }
-        .background(Color(hex: workspace.activeTheme.backgroundHex))
     }
 
     private var activePaneHostId: UUID? {
@@ -494,32 +509,6 @@ private struct TerminalPaneView: View {
                         controller.hidePopover()
                     }
                 }
-
-                // Inline Variable Expansion Bar
-                if let prompt = controller.pendingVariablePrompt {
-                    ZStack {
-                        Color.black.opacity(0.36)
-                            .onTapGesture {
-                                controller.cancelVariablePrompt()
-                            }
-                        InlineVariablePromptView(
-                            prompt: prompt,
-                            palette: palette,
-                            onValueChange: { name, value in
-                                controller.updateVariablePromptValue(for: name, value: value)
-                            },
-                            onSubmit: { execute in
-                                controller.submitVariablePrompt(executeOverride: execute) { snippetId in
-                                    workspace.vault.recordSnippetUsage(id: snippetId)
-                                }
-                            },
-                            onCancel: {
-                                controller.cancelVariablePrompt()
-                            }
-                        )
-                    }
-                    .zIndex(30)
-                }
             }
             .sheet(
                 isPresented: Binding(
@@ -704,6 +693,47 @@ private struct ArrowCursorOverlay: NSViewRepresentable {
         override func mouseEntered(with event: NSEvent) {
             if NSCursor.current != .arrow {
                 NSCursor.arrow.set()
+            }
+        }
+    }
+}
+
+private struct TerminalVariablePromptOverlayHostView: View {
+    @ObservedObject var controller: TerminalPaneController
+    let workspace: AppWorkspaceViewModel
+    let palette: AppChromePalette
+
+    var body: some View {
+        if let prompt = controller.pendingVariablePrompt {
+            GeometryReader { geo in
+                ZStack {
+                    Color.black.opacity(0.36)
+                        .contentShape(Rectangle())
+                        .background(ArrowCursorOverlay())
+                        .onTapGesture {
+                            controller.cancelVariablePrompt()
+                        }
+
+                    InlineVariablePromptView(
+                        prompt: prompt,
+                        palette: palette,
+                        maxWidth: max(280, geo.size.width - 32),
+                        maxHeight: max(220, geo.size.height - 32),
+                        onValueChange: { name, value in
+                            controller.updateVariablePromptValue(for: name, value: value)
+                        },
+                        onSubmit: { execute in
+                            controller.submitVariablePrompt(executeOverride: execute) { snippetId in
+                                workspace.vault.recordSnippetUsage(id: snippetId)
+                            }
+                        },
+                        onCancel: {
+                            controller.cancelVariablePrompt()
+                        }
+                    )
+                    .background(ArrowCursorOverlay())
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
         }
     }

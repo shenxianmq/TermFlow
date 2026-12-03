@@ -198,6 +198,8 @@ public struct InlineSnippetPopoverView: View {
 public struct InlineVariablePromptView: View {
     public let prompt: PendingSnippetVariables
     public let palette: AppChromePalette
+    public let maxWidth: CGFloat
+    public let maxHeight: CGFloat?
     public let onValueChange: (String, String) -> Void
     public let onSubmit: (Bool) -> Void
     public let onCancel: () -> Void
@@ -205,15 +207,51 @@ public struct InlineVariablePromptView: View {
     public init(
         prompt: PendingSnippetVariables,
         palette: AppChromePalette,
+        maxWidth: CGFloat = 480,
+        maxHeight: CGFloat? = nil,
         onValueChange: @escaping (String, String) -> Void,
         onSubmit: @escaping (Bool) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.prompt = prompt
         self.palette = palette
+        self.maxWidth = maxWidth
+        self.maxHeight = maxHeight
         self.onValueChange = onValueChange
         self.onSubmit = onSubmit
         self.onCancel = onCancel
+    }
+
+    private var resolvedWidth: CGFloat {
+        min(480, max(280, maxWidth))
+    }
+
+    private var variableFieldsCard: some View {
+        TermFlowSectionCard(palette: palette, padding: 12) {
+            VStack(spacing: 10) {
+                ForEach(prompt.variables, id: \.name) { variable in
+                    HStack(spacing: 10) {
+                        Text("{{\(variable.name)}}")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(palette.accent)
+                            .frame(width: min(118, resolvedWidth * 0.28), alignment: .trailing)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        TermFlowTextField(
+                            variable.defaultValue ?? "输入 \(variable.name)",
+                            text: Binding(
+                                get: { prompt.values[variable.name] ?? "" },
+                                set: { onValueChange(variable.name, $0) }
+                            ),
+                            palette: palette,
+                            isMonospaced: true,
+                            onSubmit: { onSubmit(prompt.shouldExecute) }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     public var body: some View {
@@ -236,27 +274,10 @@ public struct InlineVariablePromptView: View {
             Rectangle().fill(palette.border).frame(height: 1)
 
             VStack(alignment: .leading, spacing: 12) {
-                TermFlowSectionCard(palette: palette, padding: 12) {
-                    VStack(spacing: 10) {
-                        ForEach(prompt.variables, id: \.name) { variable in
-                            HStack(spacing: 10) {
-                                Text("{{\(variable.name)}}")
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(palette.accent)
-                                    .frame(width: 118, alignment: .trailing)
-
-                                TermFlowTextField(
-                                    variable.defaultValue ?? "输入 \(variable.name)",
-                                    text: Binding(
-                                        get: { prompt.values[variable.name] ?? "" },
-                                        set: { onValueChange(variable.name, $0) }
-                                    ),
-                                    palette: palette,
-                                    isMonospaced: true,
-                                    onSubmit: { onSubmit(prompt.shouldExecute) }
-                                )
-                            }
-                        }
+                ViewThatFits(in: .vertical) {
+                    variableFieldsCard
+                    ScrollView(.vertical) {
+                        variableFieldsCard
                     }
                 }
 
@@ -298,10 +319,11 @@ public struct InlineVariablePromptView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.vertical, 12)
             .background(palette.chromeBar)
         }
-        .frame(width: 480)
+        .frame(width: resolvedWidth)
+        .frame(maxHeight: maxHeight)
         .background(palette.canvasBg)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(

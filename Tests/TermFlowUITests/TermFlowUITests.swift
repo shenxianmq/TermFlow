@@ -605,6 +605,62 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertNil(controller.pendingVariablePrompt)
     }
 
+    func testMultiPaneVariablePromptMountsAtWorkspaceOverlayAndSurvivesClosingSiblingPanes() {
+        let (workspace, tempDir) = makeIsolatedWorkspace()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tab = workspace.openLocalShell()
+        let firstPaneId = tab.activePaneId
+        guard let secondPaneId = workspace.splitActivePane(axis: .horizontal),
+              let thirdPaneId = workspace.splitActivePane(axis: .horizontal),
+              let firstController = workspace.paneControllers[firstPaneId]
+        else {
+            return XCTFail("Expected multi-pane split setup to succeed")
+        }
+
+        workspace.focusPane(tabId: tab.id, paneId: firstPaneId)
+        firstController.sessionStatus = .connected
+
+        let snippet = Snippet(
+            label: "Docker Buildx ARM64",
+            command: "docker buildx build --platform linux/arm64 -t {{image}}:{{tag:latest}} .",
+            category: "Docker"
+        )
+        workspace.runSnippetInActiveTerminal(snippet, execute: true)
+        XCTAssertNotNil(firstController.pendingVariablePrompt)
+
+        let palette = AppChromePalette(theme: ThemeCatalog.theme(id: "termflow-midnight"))
+        guard let currentTab = workspace.tabs.first(where: { $0.id == tab.id }) else {
+            return XCTFail("Expected active terminal tab")
+        }
+        let hostingView = NSHostingView(
+            rootView: TerminalWorkspaceView(
+                tab: currentTab,
+                workspace: workspace,
+                palette: palette,
+                isTabVisible: true
+            )
+        )
+        hostingView.frame = NSRect(x: 0, y: 0, width: 960, height: 600)
+        hostingView.layoutSubtreeIfNeeded()
+
+        // Closing sibling panes while the variable prompt is open and then dismissing must remain safe
+        workspace.closePane(tabId: tab.id, paneId: thirdPaneId)
+        workspace.closePane(tabId: tab.id, paneId: secondPaneId)
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(firstController.pendingVariablePrompt)
+
+        firstController.cancelVariablePrompt()
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertNil(firstController.pendingVariablePrompt)
+
+        // Closing a pane while its variable prompt is active must clear pending state
+        firstController.triggerExternalSnippet(snippet, execute: true) { _ in }
+        XCTAssertNotNil(firstController.pendingVariablePrompt)
+        workspace.closePane(tabId: tab.id, paneId: firstPaneId)
+        XCTAssertNil(firstController.pendingVariablePrompt)
+    }
+
     // MARK: - 4. Command Palette & Demo Launch Mode
 
     func testCommandPaletteFindsHostsSnippetsAndActions() {

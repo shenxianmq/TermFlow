@@ -887,6 +887,7 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
     }
 
     public func terminateSession(using launchBuilder: any SSHLaunchBuilderProtocol) {
+        pendingVariablePrompt = nil
         directoryCache.cancelAll()
         closeCompletionSessionSyncHandler?()
         terminateProcessHandler?()
