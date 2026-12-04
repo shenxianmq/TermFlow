@@ -84,8 +84,8 @@ final class TermFlowEngineTests: XCTestCase {
         XCTAssertTrue(spec.arguments.contains("-C"))
         // Target has a secret + jumpHost -> MUST use isolated ProxyCommand instead of raw -J
         XCTAssertFalse(spec.arguments.contains("-J"))
-        let expectedRootPrefix = "ProxyCommand=/tmp/com.termflow.ephemeral-\(getuid())/ap-\(getpid())-"
-        XCTAssertTrue(spec.arguments.contains { $0.hasPrefix(expectedRootPrefix) && $0.contains("jump-proxy.sh %h %p") })
+        let expectedRootPrefix = "ProxyCommand='/tmp/com.termflow.ephemeral-\(getuid())/ap-\(getpid())-"
+        XCTAssertTrue(spec.arguments.contains { $0.hasPrefix(expectedRootPrefix) && $0.contains("jump-proxy.sh' %h %p") })
         XCTAssertTrue(spec.arguments.contains("ServerAliveInterval=45"))
         XCTAssertTrue(spec.arguments.contains("StrictHostKeyChecking=accept-new"))
         XCTAssertTrue(spec.arguments.contains("ForwardAgent=no"))
@@ -1116,7 +1116,8 @@ final class TermFlowEngineTests: XCTestCase {
         defer { builder.cleanup(isolatedSpec) }
 
         let proxyOpt = try XCTUnwrap(isolatedSpec.arguments.first { $0.hasPrefix("ProxyCommand=") })
-        let proxyPath = String(proxyOpt.dropFirst("ProxyCommand=".count).split(separator: " ").first ?? "")
+        let rawProxyToken = String(proxyOpt.dropFirst("ProxyCommand=".count).split(separator: " ").first ?? "")
+        let proxyPath = rawProxyToken.trimmingCharacters(in: CharacterSet(charactersIn: "'"))
         let proxyScript = try String(contentsOfFile: proxyPath, encoding: .utf8)
         XCTAssertTrue(proxyScript.contains("unset SSH_ASKPASS"), "Jump proxy without secret must unset SSH_ASKPASS")
         XCTAssertTrue(proxyScript.contains("export SSH_ASKPASS_REQUIRE=never"), "Jump proxy without secret must disable SSH_ASKPASS_REQUIRE")
@@ -2066,5 +2067,81 @@ final class TermFlowEngineTests: XCTestCase {
         XCTAssertEqual(dirAEntries.first?.isDirectory, false)
 
         await session.close()
+    }
+
+    func testSFTPClientMoveFolderAndRecursiveFolderUploadDownload() async throws {
+        let repoRoot = EphemeralSSHDFixture.locateRepoRoot()
+        let fixture = try EphemeralSSHDFixture(repoRoot: repoRoot)
+        defer { fixture.stop() }
+
+        let sftp = SFTPClient()
+        let config = fixture.resolvedConfig()
+        let remoteRoot = fixture.env.sftp_root
+
+        let localWorkDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("tf-sftp-dir-test-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: localWorkDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: localWorkDir) }
+
+        // Build local source folder with nested folders, empty subfolder, spaces, and Chinese filename
+        let srcFolder = localWorkDir.appendingPathComponent("deploy bundle", isDirectory: true)
+        let nestedDir = srcFolder.appendingPathComponent("configs/子目录", isDirectory: true)
+        let emptySubDir = srcFolder.appendingPathComponent("empty dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptySubDir, withIntermediateDirectories: true)
+
+        let rootFileData = Data("root-readme-v1\n".utf8)
+        let nestedFileData = Data((0..<4096).map { UInt8(($0 * 7) & 0xff) })
+        try rootFileData.write(to: srcFolder.appendingPathComponent("README.txt"))
+        try nestedFileData.write(to: nestedDir.appendingPathComponent("配置 2026.bin"))
+
+        // 1. Recursive folder upload via SFTPClient.upload
+        let remoteUploadedFolder = "\(remoteRoot)/deploy bundle"
+        let uploadProgress = ProgressRecorder()
+        try await sftp.upload(config: config, localURL: srcFolder, remotePath: remoteUploadedFolder) { p in
+            uploadProgress.record(p)
+        }
+        XCTAssertEqual(uploadProgress.all.last?.fractionCompleted, 1.0)
+
+        let uploadedChildren = try await sftp.listDirectory(config: config, remotePath: remoteUploadedFolder)
+        XCTAssertTrue(uploadedChildren.contains { $0.name == "README.txt" && !$0.isDirectory })
+        XCTAssertTrue(uploadedChildren.contains { $0.name == "configs" && $0.isDirectory })
+        XCTAssertTrue(uploadedChildren.contains { $0.name == "empty dir" && $0.isDirectory })
+
+        // 2. Move folder into another remote folder via rename
+        let remoteArchiveDir = "\(remoteRoot)/archive folder"
+        try await sftp.makeDirectory(config: config, remotePath: remoteArchiveDir)
+        let remoteMovedFolder = "\(remoteArchiveDir)/deploy bundle"
+        try await sftp.rename(config: config, oldPath: remoteUploadedFolder, newPath: remoteMovedFolder)
+
+        let rootAfterMove = try await sftp.listDirectory(config: config, remotePath: remoteRoot)
+        XCTAssertFalse(rootAfterMove.contains { $0.name == "deploy bundle" })
+        let archiveAfterMove = try await sftp.listDirectory(config: config, remotePath: remoteArchiveDir)
+        XCTAssertTrue(archiveAfterMove.contains { $0.name == "deploy bundle" && $0.isDirectory })
+
+        // 3. Recursive folder download (including overwriting an existing local directory cleanly)
+        let downloadTarget = localWorkDir.appendingPathComponent("downloaded bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloadTarget, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: downloadTarget.appendingPathComponent("stale.txt"))
+
+        let downloadProgress = ProgressRecorder()
+        try await sftp.downloadDirectory(config: config, remotePath: remoteMovedFolder, localURL: downloadTarget) { p in
+            downloadProgress.record(p)
+        }
+        XCTAssertEqual(downloadProgress.all.last?.fractionCompleted, 1.0)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: downloadTarget.appendingPathComponent("stale.txt").path))
+        XCTAssertEqual(try Data(contentsOf: downloadTarget.appendingPathComponent("README.txt")), rootFileData)
+        XCTAssertEqual(
+            try Data(contentsOf: downloadTarget.appendingPathComponent("configs/子目录/配置 2026.bin")),
+            nestedFileData
+        )
+        var isEmptyDir: ObjCBool = false
+        XCTAssertTrue(
+            FileManager.default.fileExists(
+                atPath: downloadTarget.appendingPathComponent("empty dir").path,
+                isDirectory: &isEmptyDir
+            ) && isEmptyDir.boolValue
+        )
     }
 }

@@ -106,6 +106,13 @@ public final class SnippetMatcher: Sendable {
     }
 
     public static func expandVariables(in command: String, values: [String: String]) -> String {
+        let defaultsByName: [String: String] = Dictionary(
+            extractVariables(from: command).compactMap { variable in
+                variable.defaultValue.map { (variable.name, $0) }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+
         var output = ""
         output.reserveCapacity(command.count)
 
@@ -124,12 +131,10 @@ public final class SnippetMatcher: Sendable {
             let inner = String(command[openRange.upperBound..<closeRange.lowerBound])
 
             if let parsed = parseVariableToken(inner) {
-                if let provided = values[parsed.name], !provided.isEmpty {
+                if let provided = values[parsed.name] {
                     output.append(provided)
-                } else if let def = parsed.defaultValue {
+                } else if let def = defaultsByName[parsed.name] ?? parsed.defaultValue {
                     output.append(def)
-                } else if let provided = values[parsed.name] {
-                    output.append(provided)
                 } else {
                     output.append(contentsOf: command[openRange.lowerBound..<closeRange.upperBound])
                 }

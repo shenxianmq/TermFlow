@@ -372,19 +372,25 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(controller.matches.count, 4)
         XCTAssertEqual(controller.selectedMatchIndex, 0)
 
-        // First Down arrow explicitly selects index 0; second Down arrow moves to index 1; Up returns to index 0
+        // First Down arrow explicitly selects index 0 and live-previews on screen; second Down moves to index 1; Up returns to index 0
+        let firstMatchCmd = controller.matches[0].snippet.command
+        let secondMatchCmd = controller.matches[1].snippet.command
         XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertTrue(controller.hasExplicitSelection)
         XCTAssertEqual(controller.selectedMatchIndex, 0)
+        XCTAssertEqual(controller.tracker.state.currentLine, firstMatchCmd)
         XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertEqual(controller.selectedMatchIndex, 1)
+        XCTAssertEqual(controller.tracker.state.currentLine, secondMatchCmd)
         XCTAssertTrue(controller.handleKeyEvent(.upArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertEqual(controller.selectedMatchIndex, 0)
+        XCTAssertEqual(controller.tracker.state.currentLine, firstMatchCmd)
 
-        // Escape dismisses popup for the rest of the current line and is intercepted
+        // Escape restores original typed prefix ("pu"), dismisses popup for the rest of the current line and is intercepted
         XCTAssertTrue(controller.handleKeyEvent(.escape, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertFalse(controller.isPopoverVisible)
         XCTAssertFalse(controller.hasExplicitSelection)
+        XCTAssertEqual(controller.tracker.state.currentLine, "pu")
 
         // Continuing to type on the dismissed line does NOT re-activate the popup
         XCTAssertFalse(controller.handleKeyEvent(.printable("s"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
@@ -394,6 +400,7 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertFalse(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
 
         // Pressing Enter starts a new line and re-enables inline matching
+        sentPayloads.removeAll()
         XCTAssertFalse(controller.handleKeyEvent(.returnKey, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertFalse(controller.handleKeyEvent(.printable("pu"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertTrue(controller.isPopoverVisible)
@@ -415,14 +422,19 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertEqual(sentPayloads.last, "\u{7f}\u{7f}\(firstCmd)")
         XCTAssertEqual(usedIds.count, 1)
 
-        // Explicit Down arrow + Enter with .insertAndRun sends backspaces + command + \r
+        // Explicit Down arrow live-previews on screen, then Enter confirms on command line WITHOUT executing (\r)
         controller.tracker.reset()
+        sentPayloads.removeAll()
         _ = controller.handleKeyEvent(.printable("pu"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) })
         XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertTrue(controller.hasExplicitSelection)
         XCTAssertEqual(controller.selectedMatchIndex, 0)
+        XCTAssertEqual(sentPayloads.last, "\u{7f}\u{7f}\(firstCmd)")
+        let payloadCountAfterPreview = sentPayloads.count
         XCTAssertTrue(controller.handleKeyEvent(.returnKey, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
-        XCTAssertEqual(sentPayloads.last, "\u{7f}\u{7f}\(firstCmd)\r")
+        XCTAssertFalse(controller.isPopoverVisible)
+        XCTAssertEqual(sentPayloads.count, payloadCountAfterPreview, "Confirming an already-previewed item must not re-send or append \\r")
+        XCTAssertEqual(controller.tracker.state.currentLine, firstCmd)
         XCTAssertEqual(usedIds.count, 2)
     }
 
@@ -470,20 +482,22 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertTrue(controller.isPopoverVisible)
         XCTAssertFalse(controller.hasExplicitSelection)
 
-        // Select item explicitly, then Enter opens variable prompt instead of blindly sending raw {{service}}
+        // Select item explicitly (live-previews template on command line), then Enter opens variable prompt instead of executing
         XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: [templateSnippet], settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertTrue(controller.hasExplicitSelection)
+        XCTAssertEqual(controller.tracker.state.currentLine, templateSnippet.command)
         XCTAssertTrue(controller.handleKeyEvent(.returnKey, snippets: [templateSnippet], settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertFalse(controller.isPopoverVisible)
         XCTAssertNotNil(controller.pendingVariablePrompt)
         XCTAssertEqual(controller.pendingVariablePrompt?.values["lines"], "100")
-        XCTAssertTrue(sentPayloads.isEmpty)
+        XCTAssertEqual(controller.pendingVariablePrompt?.shouldExecute, false)
 
         controller.updateVariablePromptValue(for: "service", value: "api")
         controller.submitVariablePrompt { usedIds.append($0) }
 
         XCTAssertNil(controller.pendingVariablePrompt)
-        XCTAssertEqual(sentPayloads.last, "\u{7f}\u{7f}\u{7f}\u{7f}docker compose logs -f --tail=100 api\r")
+        let expectedBackspaces = String(repeating: "\u{7f}", count: templateSnippet.command.count)
+        XCTAssertEqual(sentPayloads.last, "\(expectedBackspaces)docker compose logs -f --tail=100 api")
         XCTAssertEqual(usedIds, [templateSnippet.id])
     }
 
@@ -518,7 +532,7 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertTrue(sentPayloads.isEmpty)
         XCTAssertTrue(usedIds.isEmpty)
 
-        // 3. Pressing ↓ selects index 0, pressing ↓ again selects index 1, then Return runs index 1
+        // 3. Pressing ↓ live-previews index 0, pressing ↓ again live-previews index 1, then Return confirms index 1 on screen (no \r)
         XCTAssertFalse(controller.handleKeyEvent(.printable("ls"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertTrue(controller.isPopoverVisible)
         let secondMatchCommand = controller.matches[1].snippet.command
@@ -527,9 +541,15 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertEqual(controller.selectedMatchIndex, 0)
         XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
         XCTAssertEqual(controller.selectedMatchIndex, 1)
+        XCTAssertEqual(controller.tracker.state.currentLine, secondMatchCommand)
         XCTAssertTrue(controller.handleKeyEvent(.returnKey, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
-        XCTAssertEqual(sentPayloads.last, "\u{7f}\u{7f}\(secondMatchCommand)\r")
+        XCTAssertFalse(controller.isPopoverVisible)
+        XCTAssertEqual(controller.tracker.state.currentLine, secondMatchCommand)
+        XCTAssertFalse(sentPayloads.last?.hasSuffix("\r") ?? true)
         XCTAssertEqual(usedIds.count, 1)
+
+        // Start a fresh line before testing Esc dismissal
+        XCTAssertFalse(controller.handleKeyEvent(.returnKey, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
 
         // 4. Pressing Esc dismisses for the rest of the line even when typing " -la"; Return or clear line re-enables
         XCTAssertFalse(controller.handleKeyEvent(.printable("ls"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
@@ -1365,10 +1385,13 @@ final class TermFlowUITests: XCTestCase {
             return false
         }))
 
-        // 3. Pressing Down + Enter on a directory replaces ONLY the typed token ("Se") without executing (\r)
+        // 3. Pressing Down live-previews directory incrementally ("rvice-arm/"), Enter confirms without executing (\r)
         XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { _ in }))
+        XCTAssertEqual(sentPayloads.last, "rvice-arm/")
+        XCTAssertEqual(controller.tracker.state.currentLine, "cd Service-arm/")
+        let countAfterPreview = sentPayloads.count
         XCTAssertTrue(controller.handleKeyEvent(.returnKey, snippets: snippets, settings: settings, onSnippetUsed: { _ in }))
-        XCTAssertEqual(sentPayloads.last, "\u{7f}\u{7f}Service-arm/")
+        XCTAssertEqual(sentPayloads.count, countAfterPreview)
         XCTAssertFalse(sentPayloads.last?.hasSuffix("\r") ?? true)
 
         // 4. Typing exact folder name "cd Service-arm" must NOT pop up unrelated fuzzy snippets or hijack Tab
@@ -2162,6 +2185,204 @@ final class TermFlowUITests: XCTestCase {
             "Connected idle tab must trigger zero NSHostingView.layout() passes"
         )
     }
+
+    func testInlineSnippetLivePreviewUpDownEscRestoreAndMultilineSafety() {
+        let controller = TerminalPaneController(title: "LivePreview", minQueryLength: 2)
+        controller.sessionStatus = .connected
+        var sentPayloads: [String] = []
+        var usedIds: [UUID] = []
+        controller.sendTextToTerminal = { sentPayloads.append($0) }
+
+        let s1 = Snippet(label: "docker push TeleXfer_arm", command: "screen -dmS deploy_arm bash deploy.sh")
+        let s2 = Snippet(label: "docker push TeleXfer_amd64", command: "cd /mnt/data && docker push app:latest")
+        let multi = Snippet(label: "docker push TeleXfer_multi", command: "cd /mnt/data\ndocker build .")
+        let snippets = [s1, s2, multi]
+        var settings = AppSettings()
+        settings.inlineSnippetsEnabled = true
+        settings.inlineSnippetMinChars = 2
+
+        // Type "push tele" -> matches all three snippets
+        _ = controller.handleKeyEvent(.printable("push tele"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) })
+        XCTAssertTrue(controller.isPopoverVisible)
+        XCTAssertEqual(controller.completions.count, 3)
+
+        // Press Down -> live-previews first single-line snippet directly on screen
+        XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
+        XCTAssertTrue(controller.isLivePreviewActive)
+        let firstCmd = controller.completions[0].snippet?.command ?? ""
+        XCTAssertEqual(controller.tracker.state.currentLine, firstCmd)
+        XCTAssertFalse(sentPayloads.last?.contains("\r") ?? true)
+        XCTAssertFalse(sentPayloads.last?.contains("\n") ?? true)
+
+        // Arrow through all items -> multi-line snippet must NEVER inject raw newline during arrow browsing
+        XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
+        XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
+        XCTAssertFalse(sentPayloads.contains { $0.contains("\n") || $0.contains("\r") })
+
+        // Press Esc -> restores original typed query "push tele" and dismisses popover
+        XCTAssertTrue(controller.handleKeyEvent(.escape, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
+        XCTAssertFalse(controller.isPopoverVisible)
+        XCTAssertFalse(controller.isLivePreviewActive)
+        XCTAssertEqual(controller.tracker.state.currentLine, "push tele")
+        XCTAssertTrue(usedIds.isEmpty)
+
+        // New line -> Down -> Click a different single-line item -> replaces cleanly without executing (\r)
+        _ = controller.handleKeyEvent(.returnKey, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) })
+        sentPayloads.removeAll()
+        _ = controller.handleKeyEvent(.printable("push tele"), snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) })
+        XCTAssertTrue(controller.handleKeyEvent(.downArrow, snippets: snippets, settings: settings, onSnippetUsed: { usedIds.append($0) }))
+        let targetIdx = controller.completions.firstIndex { $0.snippet?.id == s2.id } ?? 1
+        let clickedItem = controller.completions[targetIdx]
+        controller.selectMatch(at: targetIdx, execute: false, onSnippetUsed: { usedIds.append($0) })
+        XCTAssertFalse(controller.isPopoverVisible)
+        XCTAssertFalse(controller.isLivePreviewActive)
+        if let expectedCmd = clickedItem.snippet?.command {
+            XCTAssertEqual(controller.tracker.state.currentLine, expectedCmd)
+        }
+        XCTAssertFalse(sentPayloads.last?.hasSuffix("\r") ?? true)
+        XCTAssertEqual(usedIds.count, 1)
+    }
+
+    func testSFTPControllerRemoteMoveAndRecursiveFolderTransfer() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermFlowUITests-SFTPMoveDir-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let localSubFolder = tempDir.appendingPathComponent("local-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: localSubFolder, withIntermediateDirectories: true)
+
+        let host = TermFlowCore.Host(label: "App Server", hostname: "10.0.2.1", username: "ops")
+        let sftpMock = MoveAndFolderMockSFTPService()
+
+        let controller = SFTPController(
+            sftpService: sftpMock,
+            initialHostId: host.id,
+            hostResolver: { $0 == host.id ? host : nil },
+            configResolver: { SSHResolvedConfig(host: $0) }
+        )
+        controller.navigateLocal(to: tempDir)
+        for _ in 0..<20 where controller.localEntries.isEmpty {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        controller.connectAndLoadRemote(path: "/srv/work")
+        for _ in 0..<20 where !controller.isRemoteConnected {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(controller.isRemoteConnected)
+
+        let folderA = SFTPEntry(name: "folderA", fullPath: "/srv/work/folderA", isDirectory: true, size: 0, permissions: "drwxr-xr-x")
+        let folderB = SFTPEntry(name: "folderB", fullPath: "/srv/work/folderB", isDirectory: true, size: 0, permissions: "drwxr-xr-x")
+
+        // 1. Path resolution & safety guards
+        XCTAssertEqual(
+            try SFTPController.resolveMoveDestinationPath(entry: folderA, destinationDirectory: "/srv/work/folderB", currentRemotePath: "/srv/work"),
+            "/srv/work/folderB/folderA"
+        )
+        XCTAssertEqual(
+            try SFTPController.resolveMoveDestinationPath(entry: folderA, destinationDirectory: "..", currentRemotePath: "/srv/work"),
+            "/srv/folderA"
+        )
+        XCTAssertThrowsError(
+            try SFTPController.resolveMoveDestinationPath(entry: folderA, destinationDirectory: "/srv/work", currentRemotePath: "/srv/work")
+        )
+        XCTAssertThrowsError(
+            try SFTPController.resolveMoveDestinationPath(entry: folderA, destinationDirectory: "/srv/work/folderA", currentRemotePath: "/srv/work")
+        )
+        XCTAssertThrowsError(
+            try SFTPController.resolveMoveDestinationPath(entry: folderA, destinationDirectory: "/srv/work/folderA/child", currentRemotePath: "/srv/work")
+        )
+
+        // 2. Direct drag-drop remote move
+        controller.moveRemoteEntry(folderA, toDirectory: folderB.fullPath)
+        for _ in 0..<30 where controller.isMovingRemote {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let renamesAfterDrop = await sftpMock.recordedRenames
+        XCTAssertEqual(renamesAfterDrop.last?.oldPath, "/srv/work/folderA")
+        XCTAssertEqual(renamesAfterDrop.last?.newPath, "/srv/work/folderB/folderA")
+
+        // 3. Modal "移动到…" sheet submit
+        controller.presentMove(for: folderB)
+        controller.moveDestinationDirectory = ".."
+        controller.submitMove()
+        for _ in 0..<30 where controller.isModalSubmitting || controller.moveTarget != nil {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let renamesAfterSheet = await sftpMock.recordedRenames
+        XCTAssertEqual(renamesAfterSheet.last?.oldPath, "/srv/work/folderB")
+        XCTAssertEqual(renamesAfterSheet.last?.newPath, "/srv/folderB")
+
+        // 4. Upload selected local folder (no longer blocked for directories)
+        let localDirItem = try XCTUnwrap(controller.localEntries.first { $0.isDirectory && $0.name == "local-folder" })
+        controller.selectedLocalId = localDirItem.id
+        controller.uploadSelectedLocal()
+        for _ in 0..<30 where controller.isTransferInFlight {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let uploads = await sftpMock.recordedUploads
+        XCTAssertEqual(
+            URL(fileURLWithPath: uploads.last?.localPath ?? "").resolvingSymlinksInPath().path,
+            localSubFolder.resolvingSymlinksInPath().path
+        )
+        XCTAssertEqual(uploads.last?.remotePath, "/srv/work/local-folder")
+
+        // 5. Download selected remote folder -> routes to downloadDirectory
+        let remoteDirItem = try XCTUnwrap(controller.remoteEntries.first { $0.entry.isDirectory })
+        controller.selectedRemoteId = remoteDirItem.id
+        controller.downloadSelectedRemote()
+        for _ in 0..<30 where controller.isTransferInFlight {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let dirDownloads = await sftpMock.recordedDirectoryDownloads
+        XCTAssertEqual(dirDownloads.last?.remotePath, remoteDirItem.entry.fullPath)
+        XCTAssertEqual(dirDownloads.last?.localPath, tempDir.appendingPathComponent(remoteDirItem.entry.name).path)
+    }
+}
+
+private actor MoveAndFolderMockSFTPService: SFTPServiceProtocol {
+    struct RenameCall: Equatable {
+        let oldPath: String
+        let newPath: String
+    }
+    struct TransferCall: Equatable {
+        let localPath: String
+        let remotePath: String
+    }
+
+    private(set) var recordedRenames: [RenameCall] = []
+    private(set) var recordedUploads: [TransferCall] = []
+    private(set) var recordedDirectoryDownloads: [TransferCall] = []
+
+    func listDirectory(config: SSHResolvedConfig, remotePath: String) async throws -> [SFTPEntry] {
+        [
+            SFTPEntry(name: "folderA", fullPath: "/srv/work/folderA", isDirectory: true, size: 0, permissions: "drwxr-xr-x"),
+            SFTPEntry(name: "folderB", fullPath: "/srv/work/folderB", isDirectory: true, size: 0, permissions: "drwxr-xr-x"),
+            SFTPEntry(name: "notes.txt", fullPath: "/srv/work/notes.txt", isDirectory: false, size: 12, permissions: "-rw-r--r--")
+        ]
+    }
+
+    func upload(config: SSHResolvedConfig, localURL: URL, remotePath: String, progress: (@Sendable (SFTPTransferProgress) -> Void)?) async throws {
+        recordedUploads.append(TransferCall(localPath: localURL.path, remotePath: remotePath))
+    }
+
+    func download(config: SSHResolvedConfig, remotePath: String, localURL: URL, progress: (@Sendable (SFTPTransferProgress) -> Void)?) async throws {}
+
+    func downloadDirectory(config: SSHResolvedConfig, remotePath: String, localURL: URL, progress: (@Sendable (SFTPTransferProgress) -> Void)?) async throws {
+        recordedDirectoryDownloads.append(TransferCall(localPath: localURL.path, remotePath: remotePath))
+    }
+
+    func makeDirectory(config: SSHResolvedConfig, remotePath: String) async throws {}
+
+    func rename(config: SSHResolvedConfig, oldPath: String, newPath: String) async throws {
+        recordedRenames.append(RenameCall(oldPath: oldPath, newPath: newPath))
+    }
+
+    func remove(config: SSHResolvedConfig, remotePath: String, isDirectory: Bool) async throws {}
+    func chmod(config: SSHResolvedConfig, remotePath: String, octalPermissions: String) async throws {}
+    func readTextFile(config: SSHResolvedConfig, remotePath: String, maxBytes: Int) async throws -> String { "" }
+    func writeTextFile(config: SSHResolvedConfig, remotePath: String, content: String) async throws {}
 }
 
 private final class LayoutCountingHostingView<Content: View>: NSHostingView<Content> {

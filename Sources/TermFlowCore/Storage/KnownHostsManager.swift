@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -100,7 +101,8 @@ public struct KnownHostsManager: Sendable {
         fallbackHostIdentifier: String? = nil
     ) throws -> Int {
         let trimmedPath = mismatch.knownHostsPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetURL = trimmedPath.isEmpty ? self.fileURL : URL(fileURLWithPath: trimmedPath)
+        let expandedPath = (trimmedPath as NSString).expandingTildeInPath
+        let targetURL = trimmedPath.isEmpty ? self.fileURL : URL(fileURLWithPath: expandedPath)
         if targetURL.standardizedFileURL != self.fileURL.standardizedFileURL {
             return try KnownHostsManager(fileURL: targetURL).removeConflictingEntries(
                 for: mismatch,
@@ -168,9 +170,9 @@ public struct KnownHostsManager: Sendable {
     /// returns `.some(nil)` to remove the whole line or `.some(updatedLine)` to keep sibling hosts.
     /// Returns `nil` when the line does not match `targetHost`.
     private func stripHost(_ targetHost: String, from rawLine: String, hostPattern: String) -> String?? {
-        // Hashed host patterns (`|1|...`) cannot be matched by plaintext host string here;
-        // they are still removed accurately via `offendingLineNumber`.
-        guard !hostPattern.hasPrefix("|") else { return nil }
+        if hostPattern.hasPrefix("|") {
+            return Self.matchesHashedHost(hostPattern, targetHost: targetHost) ? .some(nil) : nil
+        }
 
         let targetLower = targetHost.lowercased()
         let hosts = hostPattern.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
@@ -288,6 +290,28 @@ public struct KnownHostsManager: Sendable {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         succeeded = true
+    }
+
+    private static func matchesHashedHost(_ hostPattern: String, targetHost: String) -> Bool {
+        // OpenSSH hashed known_hosts format: |1|<base64_salt>|<base64_hmac_sha1>
+        let parts = hostPattern.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0].isEmpty, parts[1] == "1",
+              let saltData = Data(base64Encoded: String(parts[2])),
+              let expectedDigest = Data(base64Encoded: String(parts[3])),
+              !saltData.isEmpty,
+              expectedDigest.count == 20 else {
+            return false
+        }
+        let key = SymmetricKey(data: saltData)
+        let lowerHost = targetHost.lowercased()
+        let candidates = (lowerHost == targetHost) ? [targetHost] : [targetHost, lowerHost]
+        for candidate in candidates {
+            let mac = HMAC<Insecure.SHA1>.authenticationCode(for: Data(candidate.utf8), using: key)
+            if Data(mac) == expectedDigest {
+                return true
+            }
+        }
+        return false
     }
 
     private func formatKeyPreview(_ key: String) -> String {

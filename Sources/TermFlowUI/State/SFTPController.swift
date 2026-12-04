@@ -83,6 +83,7 @@ public final class SFTPController: ObservableObject {
     @Published public var isRemoteLoading: Bool = false
     @Published public private(set) var activeListingIdentity: SFTPEndpointIdentity?
     @Published public private(set) var isDeletingRemote: Bool = false
+    @Published public private(set) var isMovingRemote: Bool = false
     @Published public var statusText: String?
     @Published public var errorText: String?
     @Published public var hostKeyMismatch: SSHHostKeyMismatch?
@@ -99,6 +100,9 @@ public final class SFTPController: ObservableObject {
 
     @Published public var renameTarget: SFTPEntry?
     @Published public var renameNewName: String = ""
+
+    @Published public var moveTarget: SFTPEntry?
+    @Published public var moveDestinationDirectory: String = ""
 
     @Published public var chmodTarget: SFTPEntry?
     @Published public var chmodOctal: String = "644"
@@ -145,6 +149,7 @@ public final class SFTPController: ObservableObject {
 
     private var editorSaveTask: Task<Void, Never>?
     private var modalActionTask: Task<Void, Never>?
+    private var moveActionTask: Task<Void, Never>?
     private var deleteActionTask: Task<Void, Never>?
     private var mutationGeneration: UInt64 = 0
 
@@ -159,11 +164,11 @@ public final class SFTPController: ObservableObject {
     private var pendingHostKeyRetryAction: (@MainActor () -> Void)?
 
     public var isHostSwitchLocked: Bool {
-        isTransferInFlight || isSavingEditor || isModalSubmitting || isDeletingRemote
+        isTransferInFlight || isSavingEditor || isModalSubmitting || isMovingRemote || isDeletingRemote
     }
 
     public var isWriteLocked: Bool {
-        isTransferInFlight || isSavingEditor || isModalSubmitting || isDeletingRemote
+        isTransferInFlight || isSavingEditor || isModalSubmitting || isMovingRemote || isDeletingRemote
     }
 
     public var hasActiveRemoteTasks: Bool {
@@ -171,12 +176,14 @@ public final class SFTPController: ObservableObject {
             || editorLoadTask != nil
             || editorSaveTask != nil
             || modalActionTask != nil
+            || moveActionTask != nil
             || deleteActionTask != nil
             || transferWorkerTask != nil
             || isRemoteLoading
             || isReadingEditor
             || isSavingEditor
             || isModalSubmitting
+            || isMovingRemote
             || isDeletingRemote
             || isTransferInFlight
     }
@@ -315,6 +322,7 @@ public final class SFTPController: ObservableObject {
             editorLoadTask,
             editorSaveTask,
             modalActionTask,
+            moveActionTask,
             deleteActionTask,
             transferWorkerTask
         ].compactMap { $0 }
@@ -361,10 +369,13 @@ public final class SFTPController: ObservableObject {
         editorSaveTask = nil
         modalActionTask?.cancel()
         modalActionTask = nil
+        moveActionTask?.cancel()
+        moveActionTask = nil
         deleteActionTask?.cancel()
         deleteActionTask = nil
         isSavingEditor = false
         isModalSubmitting = false
+        isMovingRemote = false
         isDeletingRemote = false
 
         transferWorkerTask?.cancel()
@@ -387,7 +398,7 @@ public final class SFTPController: ObservableObject {
             guard listingChanged || loadChanged || editorLoadChanged else { return }
             invalidateStaleRemoteListing(statusMessage: "主机连接地址已变更，请重新连接刷新目录")
         } else {
-            let hasRemoteState = isRemoteConnected || isRemoteLoading || activeListingIdentity != nil || inFlightLoadIdentity != nil || inFlightEditorIdentity != nil || !remoteEntries.isEmpty || deleteConfirmTarget != nil || renameTarget != nil || chmodTarget != nil || (isNewFolderSheetPresented && newFolderTargetIsRemote)
+            let hasRemoteState = isRemoteConnected || isRemoteLoading || activeListingIdentity != nil || inFlightLoadIdentity != nil || inFlightEditorIdentity != nil || !remoteEntries.isEmpty || deleteConfirmTarget != nil || renameTarget != nil || moveTarget != nil || chmodTarget != nil || (isNewFolderSheetPresented && newFolderTargetIsRemote)
             guard hasRemoteState else { return }
             invalidateStaleRemoteListing(statusMessage: "主机已不存在，请重新选择主机")
         }
@@ -414,6 +425,8 @@ public final class SFTPController: ObservableObject {
 
         deleteConfirmTarget = nil
         renameTarget = nil
+        moveTarget = nil
+        moveDestinationDirectory = ""
         chmodTarget = nil
         if newFolderTargetIsRemote {
             isNewFolderSheetPresented = false
@@ -458,6 +471,8 @@ public final class SFTPController: ObservableObject {
         remoteEntries = []
         selectedRemoteId = nil
         renameTarget = nil
+        moveTarget = nil
+        moveDestinationDirectory = ""
         chmodTarget = nil
         editorTarget = nil
         deleteConfirmTarget = nil
@@ -593,8 +608,13 @@ public final class SFTPController: ObservableObject {
         guard !isWriteLocked,
               isRemoteConnected,
               let id = selectedLocalId,
-              let item = localEntries.first(where: { $0.id == id }),
-              !item.isDirectory else { return }
+              let item = localEntries.first(where: { $0.id == id }) else { return }
+        enqueueUploads([item.url], expectedIdentity: activeListingIdentity, targetRemoteDir: remotePath)
+    }
+
+    public func uploadLocalItem(_ item: SFTPLocalFileItem) {
+        guard !isWriteLocked, isRemoteConnected else { return }
+        selectedLocalId = item.id
         enqueueUploads([item.url], expectedIdentity: activeListingIdentity, targetRemoteDir: remotePath)
     }
 
@@ -621,13 +641,11 @@ public final class SFTPController: ObservableObject {
         guard !isWriteLocked,
               isRemoteConnected,
               let id = selectedRemoteId,
-              let item = remoteEntries.first(where: { $0.id == id }),
-              !item.entry.isDirectory else { return }
+              let item = remoteEntries.first(where: { $0.id == id }) else { return }
         enqueueDownload(item.entry)
     }
 
     public func enqueueDownload(_ entry: SFTPEntry) {
-        guard !entry.isDirectory else { return }
         guard let verified = verifiedRemoteOperationConfig() else { return }
         transferQueue.append(.download(entry: entry, localDir: localPath, config: verified.config, identity: verified.identity))
         pendingTransferCount = transferQueue.count
@@ -676,9 +694,17 @@ public final class SFTPController: ObservableObject {
                 case .download(let entry, let localDir, let config, _):
                     let destination = localDir.appendingPathComponent(entry.name)
                     do {
-                        try await service.download(config: config, remotePath: entry.fullPath, localURL: destination) { [weak self] progress in
-                            Task { @MainActor in
-                                self?.transferProgress = progress
+                        if entry.isDirectory {
+                            try await service.downloadDirectory(config: config, remotePath: entry.fullPath, localURL: destination) { [weak self] progress in
+                                Task { @MainActor in
+                                    self?.transferProgress = progress
+                                }
+                            }
+                        } else {
+                            try await service.download(config: config, remotePath: entry.fullPath, localURL: destination) { [weak self] progress in
+                                Task { @MainActor in
+                                    self?.transferProgress = progress
+                                }
                             }
                         }
                         if Task.isCancelled { break }
@@ -821,6 +847,120 @@ public final class SFTPController: ObservableObject {
                 self.modalErrorText = error.localizedDescription
             }
         }
+    }
+
+    public func presentMove(for entry: SFTPEntry) {
+        guard !isWriteLocked else { return }
+        let parentDir = Self.parentRemotePath(of: entry.fullPath)
+        moveDestinationDirectory = parentDir == "." ? remotePath : parentDir
+        modalErrorText = nil
+        moveTarget = entry
+    }
+
+    public func submitMove() {
+        guard let entry = moveTarget, !isModalSubmitting else { return }
+        let rawDir = moveDestinationDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawDir.isEmpty else { return }
+        guard let verified = verifiedRemoteOperationConfig() else { return }
+
+        let newPath: String
+        do {
+            newPath = try Self.resolveMoveDestinationPath(
+                entry: entry,
+                destinationDirectory: rawDir,
+                currentRemotePath: remotePath
+            )
+        } catch {
+            modalErrorText = error.localizedDescription
+            return
+        }
+
+        let service = sftpService
+        let gen = mutationGeneration
+        isModalSubmitting = true
+        modalErrorText = nil
+
+        modalActionTask?.cancel()
+        modalActionTask = Task { [weak self] in
+            do {
+                try await service.rename(config: verified.config, oldPath: entry.fullPath, newPath: newPath)
+                guard let self, !Task.isCancelled, self.mutationGeneration == gen else { return }
+                self.modalActionTask = nil
+                self.isModalSubmitting = false
+                self.moveTarget = nil
+                self.moveDestinationDirectory = ""
+                self.statusText = "已移动 \(entry.name)"
+                if self.activeListingIdentity == verified.identity {
+                    self.connectAndLoadRemote(path: self.remotePath)
+                }
+            } catch is CancellationError {
+                guard let self, self.mutationGeneration == gen else { return }
+                self.modalActionTask = nil
+                self.isModalSubmitting = false
+            } catch {
+                guard let self, !Task.isCancelled, self.mutationGeneration == gen else { return }
+                self.modalActionTask = nil
+                self.isModalSubmitting = false
+                if self.captureHostKeyMismatchIfNeeded(error, presentPrompt: false) {
+                    self.modalErrorText = "主机指纹已变更，请先关闭此弹窗并在 SFTP 主界面更新指纹"
+                } else {
+                    self.modalErrorText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func moveRemoteEntry(_ entry: SFTPEntry, toDirectory destinationDir: String) {
+        guard !isWriteLocked else { return }
+        guard let verified = verifiedRemoteOperationConfig() else { return }
+
+        let newPath: String
+        do {
+            newPath = try Self.resolveMoveDestinationPath(
+                entry: entry,
+                destinationDirectory: destinationDir,
+                currentRemotePath: remotePath
+            )
+        } catch {
+            errorText = error.localizedDescription
+            return
+        }
+
+        let service = sftpService
+        let gen = mutationGeneration
+        isMovingRemote = true
+        errorText = nil
+
+        moveActionTask?.cancel()
+        moveActionTask = Task { [weak self] in
+            do {
+                try await service.rename(config: verified.config, oldPath: entry.fullPath, newPath: newPath)
+                guard let self, !Task.isCancelled, self.mutationGeneration == gen else { return }
+                self.moveActionTask = nil
+                self.isMovingRemote = false
+                self.statusText = "已移动 \(entry.name)"
+                if self.activeListingIdentity == verified.identity {
+                    self.connectAndLoadRemote(path: self.remotePath)
+                }
+            } catch is CancellationError {
+                guard let self, self.mutationGeneration == gen else { return }
+                self.moveActionTask = nil
+                self.isMovingRemote = false
+            } catch {
+                guard let self, !Task.isCancelled, self.mutationGeneration == gen else { return }
+                self.moveActionTask = nil
+                self.isMovingRemote = false
+                if !self.captureHostKeyMismatchIfNeeded(error, retryAction: { [weak self] in
+                    self?.moveRemoteEntry(entry, toDirectory: destinationDir)
+                }) {
+                    self.errorText = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func remoteEntry(withFullPath path: String) -> SFTPEntry? {
+        remoteEntries.first(where: { $0.entry.fullPath == path })?.entry
     }
 
     public func presentChmod(for entry: SFTPEntry) {
@@ -1029,5 +1169,79 @@ public final class SFTPController: ObservableObject {
         guard let slash = trimmed.lastIndex(of: "/") else { return "." }
         let prefix = String(trimmed[..<slash])
         return prefix.isEmpty ? "/" : prefix
+    }
+
+    public static func normalizeRemotePath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "." { return "." }
+        let isAbsolute = trimmed.hasPrefix("/")
+        var stack: [String] = []
+        for part in trimmed.split(separator: "/") {
+            let segment = String(part)
+            if segment.isEmpty || segment == "." { continue }
+            if segment == ".." {
+                if let last = stack.last, last != ".." {
+                    stack.removeLast()
+                } else if !isAbsolute {
+                    stack.append("..")
+                }
+            } else {
+                stack.append(segment)
+            }
+        }
+        if isAbsolute {
+            return stack.isEmpty ? "/" : "/" + stack.joined(separator: "/")
+        }
+        return stack.isEmpty ? "." : stack.joined(separator: "/")
+    }
+
+    public static func resolveRemoteDirectoryPath(_ rawInput: String, relativeTo currentRemotePath: String) -> String {
+        let clean = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return normalizeRemotePath(currentRemotePath) }
+        if clean.hasPrefix("/") {
+            return normalizeRemotePath(clean)
+        }
+        let base = normalizeRemotePath(currentRemotePath)
+        if base == "." {
+            return normalizeRemotePath(clean)
+        }
+        return normalizeRemotePath(joinRemotePath(base, clean))
+    }
+
+    public static func resolveMoveDestinationPath(
+        entry: SFTPEntry,
+        destinationDirectory rawInput: String,
+        currentRemotePath: String
+    ) throws -> String {
+        let clean = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            throw NSError(
+                domain: "TermFlow.SFTP",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "请输入目标目录路径"]
+            )
+        }
+        let resolvedDir = resolveRemoteDirectoryPath(clean, relativeTo: currentRemotePath)
+        let sourcePath = normalizeRemotePath(entry.fullPath)
+        let targetPath = normalizeRemotePath(joinRemotePath(resolvedDir, entry.name))
+
+        if targetPath == sourcePath {
+            throw NSError(
+                domain: "TermFlow.SFTP",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "目标位置与当前位置相同"]
+            )
+        }
+        if entry.isDirectory {
+            let sourcePrefix = sourcePath == "/" ? "/" : sourcePath + "/"
+            if resolvedDir == sourcePath || resolvedDir.hasPrefix(sourcePrefix) {
+                throw NSError(
+                    domain: "TermFlow.SFTP",
+                    code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "不能将文件夹移动到自身或其子目录中"]
+                )
+            }
+        }
+        return targetPath
     }
 }

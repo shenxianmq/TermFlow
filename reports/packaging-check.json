@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-02T03:20:05.834623+00:00",
+  "timestamp": "2026-12-04T10:00:25.889765+00:00",
   "icon": {
     "icns_path": "Packaging/TermFlow.icns",
     "canvas": "1024x1024",
@@ -16,7 +16,7 @@
   },
   "ephemeral_sshd_self_test": {
     "status": "passed",
-    "sshd_port": 61102,
+    "sshd_port": 59478,
     "ssh_exec": {
       "passed": true,
       "output": "termflow-ssh-ok:Darwin"
@@ -28,8 +28,8 @@
     },
     "local_port_forward": {
       "passed": true,
-      "http_port": 61106,
-      "forwarded_port": 61107
+      "http_port": 59482,
+      "forwarded_port": 59483
     },
     "ssh_dir_untouched": true
   }

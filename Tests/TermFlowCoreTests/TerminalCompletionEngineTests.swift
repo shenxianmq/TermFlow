@@ -246,4 +246,173 @@ final class TerminalCompletionEngineTests: XCTestCase {
         let reloaded = CommandHistoryStore(dataDirectory: tempDir)
         XCTAssertEqual(reloaded.commands(for: hostId), ["cd /srv/deploy", "git pull"])
     }
+
+    func testSymlinkDirectoryAppendsTrailingSlashInDirectoriesOnlyCommands() {
+        let entries = [
+            SFTPEntry(name: "current", fullPath: "/srv/current", isDirectory: false, isSymlink: true, size: 12, permissions: "lrwxrwxrwx"),
+            SFTPEntry(name: "notes.txt", fullPath: "/srv/notes.txt", isDirectory: false, isSymlink: false, size: 42, permissions: "-rw-r--r--")
+        ]
+
+        let cdCtx = TerminalPathContext.extract(from: "cd cur", currentDirectory: "/srv")!
+        let cdItems = engine.matchPathEntries(entries, context: cdCtx)
+        XCTAssertEqual(cdItems.count, 1)
+        if case let .directory(_, replacementToken, _) = cdItems[0].kind {
+            XCTAssertEqual(replacementToken, "current/")
+        } else {
+            XCTFail("Expected .directory completion for symlink under cd")
+        }
+
+        let pushdCtx = TerminalPathContext.extract(from: "pushd ", currentDirectory: "/srv")!
+        let pushdItems = engine.matchPathEntries(entries, context: pushdCtx)
+        XCTAssertEqual(pushdItems.count, 1)
+        if case let .directory(_, replacementToken, _) = pushdItems[0].kind {
+            XCTAssertEqual(replacementToken, "current/")
+        } else {
+            XCTFail("Expected .directory completion for symlink under pushd")
+        }
+
+        let catCtx = TerminalPathContext.extract(from: "cat cur", currentDirectory: "/srv")!
+        let catItems = engine.matchPathEntries(entries, context: catCtx)
+        XCTAssertEqual(catItems.count, 1)
+        if case let .file(_, replacementToken, _) = catItems[0].kind {
+            XCTAssertEqual(replacementToken, "current")
+        } else {
+            XCTFail("Expected .file completion without slash for symlink under cat")
+        }
+    }
+
+    func testURLAndRemoteHostColonTokensDoNotTriggerPathContext() {
+        XCTAssertNil(TerminalPathContext.extract(from: "curl https://example.com/foo", currentDirectory: "~"))
+        XCTAssertNil(TerminalPathContext.extract(from: "scp ops@host:app/file", currentDirectory: "~"))
+        XCTAssertNil(TerminalPathContext.extract(from: "rsync ops@host:remote", currentDirectory: "~"))
+    }
+
+    func testMultilineCurrentLineUsesLastSegmentForPathContext() {
+        let ctx = TerminalPathContext.extract(from: "cd /tmp\ncd /srv/", currentDirectory: "~")
+        XCTAssertEqual(ctx?.lookupDirectory, "/srv")
+        XCTAssertEqual(ctx?.namePrefix, "")
+        XCTAssertEqual(ctx?.directoriesOnly, true)
+    }
+
+    func testCommandHistoryStoreDeterministicScopeEvictionAfterReload() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermFlowHistoryLRU-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let h1 = UUID()
+        let h2 = UUID()
+        let h3 = UUID()
+        let h4 = UUID()
+
+        let store = CommandHistoryStore(dataDirectory: tempDir, maxEntriesPerScope: 10, maxScopes: 4)
+        XCTAssertTrue(store.record(rawCommand: "echo h1", hostId: h1))
+        XCTAssertTrue(store.record(rawCommand: "echo h2", hostId: h2))
+        XCTAssertTrue(store.record(rawCommand: "echo h3", hostId: h3))
+        XCTAssertTrue(store.record(rawCommand: "echo local", hostId: nil))
+        // Touch h3 and h2 so h1 becomes the true LRU scope (order: h2, h3, local, h1)
+        XCTAssertTrue(store.record(rawCommand: "ls h3", hostId: h3))
+        XCTAssertTrue(store.record(rawCommand: "ls h2", hostId: h2))
+        store.flushForTesting()
+
+        let reloaded = CommandHistoryStore(dataDirectory: tempDir, maxEntriesPerScope: 10, maxScopes: 4)
+        // Adding h4 must deterministically evict h1 (true LRU) and retain local/h3/h2/h4
+        XCTAssertTrue(reloaded.record(rawCommand: "echo h4", hostId: h4))
+        XCTAssertTrue(reloaded.commands(for: h1).isEmpty)
+        XCTAssertFalse(reloaded.commands(for: nil).isEmpty)
+        XCTAssertFalse(reloaded.commands(for: h2).isEmpty)
+        XCTAssertFalse(reloaded.commands(for: h3).isEmpty)
+        XCTAssertFalse(reloaded.commands(for: h4).isEmpty)
+    }
+
+    func testCommandHistoryStoreFiltersExtendedSensitiveTokensAndLegacySnapshot() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TermFlowHistorySensitive-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = CommandHistoryStore(dataDirectory: tempDir)
+        XCTAssertFalse(store.record(rawCommand: "SSHPASS=hunter2 ssh ops@prod", hostId: nil))
+        XCTAssertFalse(store.record(rawCommand: "export SSHPASS=hunter2 && ssh ops@prod", hostId: nil))
+        XCTAssertFalse(store.record(rawCommand: "PRIVATE_KEY_PASSPHRASE=abc ssh-add", hostId: nil))
+        XCTAssertFalse(store.record(rawCommand: "AWS_SECRET_ACCESS_KEY=xyz aws s3 ls", hostId: nil))
+        XCTAssertFalse(store.record(rawCommand: "GITHUB_TOKEN=ghp_12345 gh api user", hostId: nil))
+        XCTAssertFalse(store.record(rawCommand: "curl -H 'Authorization: Bearer tok123' https://api.example.com", hostId: nil))
+        XCTAssertTrue(store.record(rawCommand: "git status", hostId: nil))
+        store.flushForTesting()
+
+        // Write a legacy snapshot without scopeOrder and verify deterministic load + local priority
+        let legacyURL = tempDir.appendingPathComponent("command-history.json")
+        let legacyJSON = """
+        {
+          "schemaVersion": 1,
+          "scopes": {
+            "host-b": ["cmd-b"],
+            "host-a": ["cmd-a"],
+            "local": ["git status"]
+          }
+        }
+        """
+        try legacyJSON.write(to: legacyURL, atomically: true, encoding: .utf8)
+
+        let reloaded = CommandHistoryStore(dataDirectory: tempDir, maxEntriesPerScope: 10, maxScopes: 4)
+        XCTAssertEqual(reloaded.commands(forScope: "local"), ["git status"])
+        XCTAssertEqual(reloaded.commands(forScope: "host-a"), ["cmd-a"])
+        XCTAssertEqual(reloaded.commands(forScope: "host-b"), ["cmd-b"])
+    }
+
+    func testDockerImageTagsQuotedPathsAndSudoFlagsInPathContext() {
+        // Docker image tags and registry refs must NOT trigger path completion
+        XCTAssertNil(TerminalPathContext.extract(from: "docker pull ghcr.io/org/app:v1", currentDirectory: "/tmp"))
+        XCTAssertNil(TerminalPathContext.extract(from: "docker pull org/app:v1", currentDirectory: "/tmp"))
+        XCTAssertNil(TerminalPathContext.extract(from: "docker pull python:3.12-slim", currentDirectory: "/tmp"))
+        // Explicit local path containing ':' still triggers completion
+        let explicitColon = TerminalPathContext.extract(from: "cat ./my:dir/fi", currentDirectory: "/tmp")
+        XCTAssertEqual(explicitColon?.lookupDirectory, "/tmp/my:dir")
+        XCTAssertEqual(explicitColon?.namePrefix, "fi")
+
+        // Closed quotes strip trailing quote cleanly and preserve quote context for replacement
+        let closedDouble = TerminalPathContext.extract(from: "cd \"my dir/sub\"", currentDirectory: "/tmp")
+        XCTAssertEqual(closedDouble?.lookupDirectory, "/tmp/my dir")
+        XCTAssertEqual(closedDouble?.namePrefix, "sub")
+        XCTAssertEqual(closedDouble?.typedTokenLength, 4)
+        XCTAssertEqual(closedDouble?.isInsideDoubleQuotes, true)
+        XCTAssertEqual(closedDouble?.isInsideSingleQuotes, false)
+
+        let closedSingle = TerminalPathContext.extract(from: "cd 'my dir/sub'", currentDirectory: "/tmp")
+        XCTAssertEqual(closedSingle?.lookupDirectory, "/tmp/my dir")
+        XCTAssertEqual(closedSingle?.namePrefix, "sub")
+        XCTAssertEqual(closedSingle?.typedTokenLength, 4)
+        XCTAssertEqual(closedSingle?.isInsideSingleQuotes, true)
+
+        // Opening quote after ~/ strips opening quote and tracks inDoubleQuotes
+        let tildeQuoted = TerminalPathContext.extract(from: "cd ~/\"my dir", currentDirectory: "/tmp")
+        XCTAssertEqual(tildeQuoted?.lookupDirectory, "~")
+        XCTAssertEqual(tildeQuoted?.namePrefix, "my dir")
+        XCTAssertEqual(tildeQuoted?.typedTokenLength, 6)
+        XCTAssertEqual(tildeQuoted?.isInsideDoubleQuotes, true)
+
+        let tildeQuoteStart = TerminalPathContext.extract(from: "cd ~/\"", currentDirectory: "/tmp")
+        XCTAssertEqual(tildeQuoteStart?.lookupDirectory, "~")
+        XCTAssertEqual(tildeQuoteStart?.namePrefix, "")
+        XCTAssertEqual(tildeQuoteStart?.typedTokenLength, 0)
+        XCTAssertEqual(tildeQuoteStart?.isInsideDoubleQuotes, true)
+
+        // sudo flags unwrapping
+        let sudoCd = TerminalPathContext.extract(from: "sudo -u root cd /tm", currentDirectory: "~")
+        XCTAssertEqual(sudoCd?.lookupDirectory, "/")
+        XCTAssertEqual(sudoCd?.namePrefix, "tm")
+        XCTAssertEqual(sudoCd?.directoriesOnly, true)
+
+        let sudoMultiFlag = TerminalPathContext.extract(from: "sudo -n --user=root -- cd /srv/de", currentDirectory: "~")
+        XCTAssertEqual(sudoMultiFlag?.lookupDirectory, "/srv")
+        XCTAssertEqual(sudoMultiFlag?.namePrefix, "de")
+        XCTAssertEqual(sudoMultiFlag?.directoriesOnly, true)
+
+        let sudoVim = TerminalPathContext.extract(from: "sudo -E vim /etc/hos", currentDirectory: "~")
+        XCTAssertEqual(sudoVim?.lookupDirectory, "/etc")
+        XCTAssertEqual(sudoVim?.namePrefix, "hos")
+        XCTAssertEqual(sudoVim?.directoriesOnly, false)
+
+        XCTAssertNil(TerminalPathContext.extract(from: "sudo -u ", currentDirectory: "~"))
+        XCTAssertNil(TerminalPathContext.extract(from: "sudo -u ro", currentDirectory: "~"))
+    }
 }

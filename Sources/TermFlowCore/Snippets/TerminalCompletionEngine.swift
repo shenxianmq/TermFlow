@@ -144,29 +144,43 @@ public struct TerminalPathContext: Equatable, Sendable {
 
         // Command-position executable path completion (e.g. "./push", "/usr/bin/py", "~/bin/run").
         if parsed.isCommandPosition {
-            guard rawToken.hasPrefix("/") || rawToken.hasPrefix("./") || rawToken.hasPrefix("../") || rawToken.hasPrefix("~/") else {
+            let unquoted = unquoteAndUnescapeToken(rawToken)
+            guard unquoted.hasPrefix("/") || unquoted.hasPrefix("./") || unquoted.hasPrefix("../") || unquoted.hasPrefix("~/") else {
                 return nil
             }
             return buildContext(
                 rawToken: rawToken,
-                inDoubleQuotes: parsed.inDoubleQuotes,
-                inSingleQuotes: parsed.inSingleQuotes,
                 effectiveCWD: effectiveCWD,
                 directoriesOnly: false
             )
         }
 
-        // Skip option flags like "-la" or "--all".
-        if rawToken.hasPrefix("-") {
+        let unquotedToken = unquoteAndUnescapeToken(rawToken)
+        // Skip option flags like "-la" or "--all", and empty closed quotes like `cd ""`.
+        if unquotedToken.isEmpty || unquotedToken.hasPrefix("-") {
             return nil
         }
 
         let cmd = parsed.commandName.lowercased()
-        let isExplicitPathToken = rawToken.hasPrefix("/")
-            || rawToken.hasPrefix("./")
-            || rawToken.hasPrefix("../")
-            || rawToken.hasPrefix("~/")
-            || rawToken.contains("/")
+
+        // Skip URL schemes (e.g. "https://example.com/foo"), Docker image tags ("ghcr.io/org/app:v1"),
+        // and scp/rsync remote specs ("host:dir/file") unless explicitly local path-prefixed.
+        if unquotedToken.contains("://") {
+            return nil
+        }
+        if !unquotedToken.hasPrefix("/")
+            && !unquotedToken.hasPrefix("./")
+            && !unquotedToken.hasPrefix("../")
+            && !unquotedToken.hasPrefix("~/"),
+           unquotedToken.contains(":") {
+            return nil
+        }
+
+        let isExplicitPathToken = unquotedToken.hasPrefix("/")
+            || unquotedToken.hasPrefix("./")
+            || unquotedToken.hasPrefix("../")
+            || unquotedToken.hasPrefix("~/")
+            || unquotedToken.contains("/")
 
         let directoriesOnly: Bool
         if directoryOnlyCommands.contains(cmd) {
@@ -184,8 +198,6 @@ public struct TerminalPathContext: Equatable, Sendable {
 
         return buildContext(
             rawToken: rawToken,
-            inDoubleQuotes: parsed.inDoubleQuotes,
-            inSingleQuotes: parsed.inSingleQuotes,
             effectiveCWD: effectiveCWD,
             directoriesOnly: directoriesOnly
         )
@@ -193,46 +205,134 @@ public struct TerminalPathContext: Equatable, Sendable {
 
     private static func buildContext(
         rawToken: String,
-        inDoubleQuotes: Bool,
-        inSingleQuotes: Bool,
         effectiveCWD: String,
         directoriesOnly: Bool
     ) -> TerminalPathContext? {
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+
+        var unescaped = ""
+        unescaped.reserveCapacity(rawToken.count)
+        var lastSlashUnescapedIndex: String.Index?
+        var nameStartRawIndex = rawToken.startIndex
+        var inDoubleAtNameStart = false
+        var inSingleAtNameStart = false
+        var pendingQuoteCheckAfterSlash = true
+
+        var i = rawToken.startIndex
+        while i < rawToken.endIndex {
+            let ch = rawToken[i]
+            if escaped {
+                unescaped.append(ch)
+                escaped = false
+                pendingQuoteCheckAfterSlash = false
+                i = rawToken.index(after: i)
+                continue
+            }
+            if ch == "\\" && !inSingle {
+                escaped = true
+                pendingQuoteCheckAfterSlash = false
+                i = rawToken.index(after: i)
+                continue
+            }
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                if pendingQuoteCheckAfterSlash && inSingle && i == nameStartRawIndex {
+                    nameStartRawIndex = rawToken.index(after: i)
+                    inSingleAtNameStart = true
+                    inDoubleAtNameStart = false
+                    pendingQuoteCheckAfterSlash = false
+                }
+                i = rawToken.index(after: i)
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                if pendingQuoteCheckAfterSlash && inDouble && i == nameStartRawIndex {
+                    nameStartRawIndex = rawToken.index(after: i)
+                    inDoubleAtNameStart = true
+                    inSingleAtNameStart = false
+                    pendingQuoteCheckAfterSlash = false
+                }
+                i = rawToken.index(after: i)
+                continue
+            }
+            pendingQuoteCheckAfterSlash = false
+            unescaped.append(ch)
+            if ch == "/" {
+                lastSlashUnescapedIndex = unescaped.index(before: unescaped.endIndex)
+                nameStartRawIndex = rawToken.index(after: i)
+                inDoubleAtNameStart = inDouble
+                inSingleAtNameStart = inSingle
+                pendingQuoteCheckAfterSlash = (!inDouble && !inSingle)
+            }
+            i = rawToken.index(after: i)
+        }
+
         // Wait for trailing slash on bare special tokens (~, ., ..).
-        if rawToken == "~" || rawToken == "." || rawToken == ".." {
+        if unescaped == "~" || unescaped == "." || unescaped == ".." {
             return nil
         }
 
         let dirPart: String
-        let rawNamePart: String
-        if let lastSlash = rawToken.lastIndex(of: "/") {
-            dirPart = String(rawToken[...lastSlash])
-            rawNamePart = String(rawToken[rawToken.index(after: lastSlash)...])
+        let namePrefix: String
+        if let slashIdx = lastSlashUnescapedIndex {
+            dirPart = String(unescaped[...slashIdx])
+            namePrefix = String(unescaped[unescaped.index(after: slashIdx)...])
         } else {
             dirPart = ""
-            rawNamePart = rawToken
+            namePrefix = unescaped
         }
 
         let lookupDir: String
         if dirPart.isEmpty {
             lookupDir = effectiveCWD
         } else {
-            let unescapedDir = inSingleQuotes ? dirPart : unescapeShellBackslashes(dirPart)
-            guard let resolved = TerminalInputTracker.resolvePath(unescapedDir, relativeTo: effectiveCWD) else {
+            guard let resolved = TerminalInputTracker.resolvePath(dirPart, relativeTo: effectiveCWD) else {
                 return nil
             }
             lookupDir = resolved
         }
 
-        let unescapedName = inSingleQuotes ? rawNamePart : unescapeShellBackslashes(rawNamePart)
+        let typedTokenLength = rawToken[nameStartRawIndex..<rawToken.endIndex].count
         return TerminalPathContext(
             lookupDirectory: lookupDir,
-            namePrefix: unescapedName,
-            typedTokenLength: rawNamePart.count,
+            namePrefix: namePrefix,
+            typedTokenLength: typedTokenLength,
             directoriesOnly: directoriesOnly,
-            isInsideDoubleQuotes: inDoubleQuotes,
-            isInsideSingleQuotes: inSingleQuotes
+            isInsideDoubleQuotes: inDoubleAtNameStart,
+            isInsideSingleQuotes: inSingleAtNameStart
         )
+    }
+
+    private static func unquoteAndUnescapeToken(_ token: String) -> String {
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var result = ""
+        result.reserveCapacity(token.count)
+        for ch in token {
+            if escaped {
+                result.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" && !inSingle {
+                escaped = true
+                continue
+            }
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                continue
+            }
+            result.append(ch)
+        }
+        return result
     }
 
     private static func lastShellSegment(in line: String) -> Substring {
@@ -264,7 +364,7 @@ public struct TerminalPathContext: Equatable, Sendable {
                 continue
             }
             if !inSingle && !inDouble {
-                if ch == ";" || ch == "|" {
+                if ch == ";" || ch == "|" || ch == "\n" || ch == "\r" {
                     let next = line.index(after: i)
                     if ch == "|" && next < line.endIndex && line[next] == "|" {
                         i = line.index(after: next)
@@ -307,8 +407,6 @@ public struct TerminalPathContext: Equatable, Sendable {
         var currentTokenStart = segment.startIndex
         var seenSpace = false
         var nonFlagArgumentCount = 0
-        var currentTokenInDouble = false
-        var currentTokenInSingle = false
 
         var i = segment.startIndex
         while i < segment.endIndex {
@@ -324,19 +422,11 @@ public struct TerminalPathContext: Equatable, Sendable {
                 continue
             }
             if ch == "'" && !inDouble {
-                if !inSingle && i == currentTokenStart {
-                    currentTokenStart = segment.index(after: i)
-                    currentTokenInSingle = true
-                }
                 inSingle.toggle()
                 i = segment.index(after: i)
                 continue
             }
             if ch == "\"" && !inSingle {
-                if !inDouble && i == currentTokenStart {
-                    currentTokenStart = segment.index(after: i)
-                    currentTokenInDouble = true
-                }
                 inDouble.toggle()
                 i = segment.index(after: i)
                 continue
@@ -352,8 +442,6 @@ public struct TerminalPathContext: Equatable, Sendable {
                 }
                 seenSpace = true
                 currentTokenStart = segment.index(after: i)
-                currentTokenInDouble = false
-                currentTokenInSingle = false
                 i = currentTokenStart
                 continue
             }
@@ -367,21 +455,15 @@ public struct TerminalPathContext: Equatable, Sendable {
                 isCommandPosition: true,
                 lastToken: token,
                 nonFlagArgumentCount: 0,
-                inDoubleQuotes: currentTokenInDouble && inDouble,
-                inSingleQuotes: currentTokenInSingle && inSingle
+                inDoubleQuotes: inDouble,
+                inSingleQuotes: inSingle
             )
         }
 
         let cmdRaw = String(segment[segment.startIndex..<(firstTokenEnd ?? segment.endIndex)])
-        // Handle leading `sudo <cmd>` by unwrapping `sudo`.
+        // Handle leading `sudo [flags] <cmd>` by unwrapping `sudo` and skipping its options/args.
         if cmdRaw == "sudo" {
-            var afterSudo = firstTokenEnd ?? segment.endIndex
-            while afterSudo < segment.endIndex && (segment[afterSudo] == " " || segment[afterSudo] == "\t") {
-                afterSudo = segment.index(after: afterSudo)
-            }
-            if afterSudo < segment.endIndex {
-                return splitCommandAndLastToken(segment[afterSudo..<segment.endIndex])
-            }
+            return unwrapSudoSegment(segment, afterSudoStart: firstTokenEnd ?? segment.endIndex)
         }
 
         let tail = String(segment[currentTokenStart..<segment.endIndex])
@@ -390,27 +472,146 @@ public struct TerminalPathContext: Equatable, Sendable {
             isCommandPosition: false,
             lastToken: tail.isEmpty ? nil : tail,
             nonFlagArgumentCount: nonFlagArgumentCount,
-            inDoubleQuotes: currentTokenInDouble && inDouble,
-            inSingleQuotes: currentTokenInSingle && inSingle
+            inDoubleQuotes: inDouble,
+            inSingleQuotes: inSingle
         )
     }
 
-    private static func unescapeShellBackslashes(_ input: String) -> String {
-        guard input.contains("\\") else { return input }
-        var result = ""
-        result.reserveCapacity(input.count)
-        var escaped = false
-        for ch in input {
-            if escaped {
-                result.append(ch)
-                escaped = false
-            } else if ch == "\\" {
-                escaped = true
-            } else {
-                result.append(ch)
+    private static let sudoValueFlags: Set<String> = [
+        "-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
+        "--user", "--group", "--host", "--prompt", "--close-from", "--role",
+        "--type", "--other-user", "--chdir", "--chroot", "--command-timeout"
+    ]
+
+    private static func unwrapSudoSegment(
+        _ segment: Substring,
+        afterSudoStart: Substring.Index
+    ) -> ParsedSegment {
+        var cursor = afterSudoStart
+        var expectingFlagValue = false
+
+        while cursor < segment.endIndex {
+            while cursor < segment.endIndex && (segment[cursor] == " " || segment[cursor] == "\t") {
+                cursor = segment.index(after: cursor)
             }
+            guard cursor < segment.endIndex else {
+                return ParsedSegment(
+                    commandName: "sudo",
+                    isCommandPosition: false,
+                    lastToken: nil,
+                    nonFlagArgumentCount: 0,
+                    inDoubleQuotes: false,
+                    inSingleQuotes: false
+                )
+            }
+
+            let tokStart = cursor
+            var inSingle = false
+            var inDouble = false
+            var escaped = false
+            while cursor < segment.endIndex {
+                let ch = segment[cursor]
+                if escaped {
+                    escaped = false
+                    cursor = segment.index(after: cursor)
+                    continue
+                }
+                if ch == "\\" && !inSingle {
+                    escaped = true
+                    cursor = segment.index(after: cursor)
+                    continue
+                }
+                if ch == "'" && !inDouble {
+                    inSingle.toggle()
+                    cursor = segment.index(after: cursor)
+                    continue
+                }
+                if ch == "\"" && !inSingle {
+                    inDouble.toggle()
+                    cursor = segment.index(after: cursor)
+                    continue
+                }
+                if !inSingle && !inDouble && (ch == " " || ch == "\t") {
+                    break
+                }
+                cursor = segment.index(after: cursor)
+            }
+
+            let token = String(segment[tokStart..<cursor])
+            let hasTrailingSpace = cursor < segment.endIndex
+
+            if expectingFlagValue {
+                if !hasTrailingSpace {
+                    return ParsedSegment(
+                        commandName: "sudo",
+                        isCommandPosition: false,
+                        lastToken: token,
+                        nonFlagArgumentCount: 0,
+                        inDoubleQuotes: inDouble,
+                        inSingleQuotes: inSingle
+                    )
+                }
+                expectingFlagValue = false
+                continue
+            }
+
+            if token == "--" {
+                if !hasTrailingSpace {
+                    return ParsedSegment(
+                        commandName: "sudo",
+                        isCommandPosition: false,
+                        lastToken: token,
+                        nonFlagArgumentCount: 0,
+                        inDoubleQuotes: false,
+                        inSingleQuotes: false
+                    )
+                }
+                var rest = cursor
+                while rest < segment.endIndex && (segment[rest] == " " || segment[rest] == "\t") {
+                    rest = segment.index(after: rest)
+                }
+                if rest < segment.endIndex {
+                    return splitCommandAndLastToken(segment[rest..<segment.endIndex])
+                }
+                return ParsedSegment(
+                    commandName: "sudo",
+                    isCommandPosition: false,
+                    lastToken: nil,
+                    nonFlagArgumentCount: 0,
+                    inDoubleQuotes: false,
+                    inSingleQuotes: false
+                )
+            }
+
+            if token.hasPrefix("-") {
+                if !hasTrailingSpace {
+                    return ParsedSegment(
+                        commandName: "sudo",
+                        isCommandPosition: false,
+                        lastToken: token,
+                        nonFlagArgumentCount: 0,
+                        inDoubleQuotes: inDouble,
+                        inSingleQuotes: inSingle
+                    )
+                }
+                if sudoValueFlags.contains(token) {
+                    expectingFlagValue = true
+                }
+                continue
+            }
+
+            // Reached the wrapped command after sudo options.
+            return splitCommandAndLastToken(segment[tokStart..<segment.endIndex])
         }
-        return result
+
+        return ParsedSegment(
+            commandName: "sudo",
+            isCommandPosition: false,
+            lastToken: nil,
+            nonFlagArgumentCount: 0,
+            inDoubleQuotes: false,
+            inSingleQuotes: false
+        )
     }
 }
 
@@ -538,8 +739,10 @@ public final class TerminalCompletionEngine: Sendable {
 
         if prefix.isEmpty {
             let sorted = eligible.sorted { lhs, rhs in
-                if lhs.isDirectory != rhs.isDirectory {
-                    return lhs.isDirectory && !rhs.isDirectory
+                let lhsIsDir = lhs.isDirectory || (context.directoriesOnly && lhs.isSymlink)
+                let rhsIsDir = rhs.isDirectory || (context.directoriesOnly && rhs.isSymlink)
+                if lhsIsDir != rhsIsDir {
+                    return lhsIsDir && !rhsIsDir
                 }
                 return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
             }
@@ -583,7 +786,8 @@ public final class TerminalCompletionEngine: Sendable {
             guard let match = scorePathName(entry.name, query: prefix, loweredQuery: loweredPrefix) else {
                 continue
             }
-            let dirBoost = entry.isDirectory ? 8.0 : 0.0
+            let isDirCandidate = entry.isDirectory || (context.directoriesOnly && entry.isSymlink)
+            let dirBoost = isDirCandidate ? 8.0 : 0.0
             let item = makePathCompletionItem(
                 entry: entry,
                 context: context,
@@ -597,8 +801,10 @@ public final class TerminalCompletionEngine: Sendable {
             if lhs.item.score != rhs.item.score {
                 return lhs.item.score > rhs.item.score
             }
-            if lhs.entry.isDirectory != rhs.entry.isDirectory {
-                return lhs.entry.isDirectory && !rhs.entry.isDirectory
+            let lhsIsDir = lhs.entry.isDirectory || (context.directoriesOnly && lhs.entry.isSymlink)
+            let rhsIsDir = rhs.entry.isDirectory || (context.directoriesOnly && rhs.entry.isSymlink)
+            if lhsIsDir != rhsIsDir {
+                return lhsIsDir && !rhsIsDir
             }
             return lhs.entry.name.localizedCaseInsensitiveCompare(rhs.entry.name) == .orderedAscending
         }
@@ -617,11 +823,12 @@ public final class TerminalCompletionEngine: Sendable {
             inDoubleQuotes: context.isInsideDoubleQuotes,
             inSingleQuotes: context.isInsideSingleQuotes
         )
-        let appendSlash = entry.isDirectory
+        let isDirCandidate = entry.isDirectory || (context.directoriesOnly && entry.isSymlink)
+        let appendSlash = isDirCandidate
         let replacement = appendSlash ? "\(escapedName)/" : escapedName
         let kind: TerminalCompletionKind
         let idPrefix: String
-        if entry.isDirectory || (context.directoriesOnly && entry.isSymlink) {
+        if isDirCandidate {
             kind = .directory(entry: entry, replacementToken: replacement, typedTokenLength: context.typedTokenLength)
             idPrefix = "dir"
         } else {

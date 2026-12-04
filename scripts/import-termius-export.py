@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import os
 import re
 import shutil
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,28 @@ def _norm_id(value: Any) -> str:
     return str(value).strip().lower()
 
 
+def _safe_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    return str(value)
+
+
+def _safe_int(value: Any, default: int) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
 def iso_now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -67,7 +91,7 @@ def default_vault_structure() -> dict[str, Any]:
         "settings": {
             "themeId": "termflow-midnight",
             "appearanceMode": "dark",
-            "fontFamily": "Menlo",
+            "fontFamily": "SF Mono",
             "fontSize": 13.5,
             "lineHeight": 1.25,
             "cursorStyle": "block",
@@ -85,84 +109,254 @@ def load_vault(vault_path: Path) -> dict[str, Any]:
         return default_vault_structure()
     with vault_path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid vault JSON root in {vault_path}: expected object")
     base = default_vault_structure()
-    for k, v in base.items():
-        data.setdefault(k, v)
+    for list_key in ("groups", "hosts", "keys", "snippets", "portForwards"):
+        val = data.get(list_key)
+        if not isinstance(val, list):
+            data[list_key] = []
+    if data.get("schemaVersion") is None:
+        data["schemaVersion"] = base["schemaVersion"]
+    raw_settings = data.get("settings")
+    if not isinstance(raw_settings, dict):
+        data["settings"] = dict(base["settings"])
+    else:
+        for sk, sv in base["settings"].items():
+            if raw_settings.get(sk) is None:
+                raw_settings[sk] = sv
     return data
 
 
 def save_vault_atomic(vault_path: Path, data: dict[str, Any]) -> None:
     vault_path.parent.mkdir(parents=True, exist_ok=True)
     if vault_path.exists():
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
         backup = vault_path.with_name(f"vault.backup-{stamp}.json")
+        if backup.exists():
+            backup = vault_path.with_name(f"vault.backup-{stamp}-{uuid.uuid4().hex[:8]}.json")
         shutil.copy2(vault_path, backup)
-    tmp_path = vault_path.with_suffix(".json.tmp")
-    with tmp_path.open("w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-    os.replace(tmp_path, vault_path)
+        os.chmod(backup, 0o600)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(vault_path.parent),
+            prefix=f".{vault_path.name}.tmp-",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            os.chmod(tmp_path, 0o600)
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, vault_path)
+        os.chmod(vault_path, 0o600)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _strip_ssh_comment(line: str) -> str:
+    quote: str | None = None
+    for idx, ch in enumerate(line):
+        if ch in ('"', "'"):
+            if quote is None:
+                quote = ch
+            elif quote == ch:
+                quote = None
+        elif ch == "#" and quote is None:
+            return line[:idx]
+    return line
+
+
+def _unquote_ssh_value(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    return s
+
+
+def _split_ssh_tokens(val: str) -> list[str]:
+    tokens: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    for ch in val:
+        if ch in ('"', "'"):
+            if quote is None:
+                quote = ch
+                continue
+            if quote == ch:
+                quote = None
+                continue
+        if quote is None and ch.isspace():
+            if current:
+                tokens.append("".join(current))
+                current = []
+        else:
+            current.append(ch)
+    if current:
+        tokens.append("".join(current))
+    return tokens
+
+
+def _expand_ssh_path(val: str) -> str:
+    if val == "%d":
+        return str(Path.home())
+    if val.startswith("%d/"):
+        return str(Path.home() / val[3:])
+    return str(Path(val).expanduser())
+
+
+def _ssh_section_matches_host(patterns: list[str], host: str) -> bool:
+    matched = False
+    for pat in patterns:
+        if pat.startswith("!"):
+            if fnmatch.fnmatchcase(host, pat[1:]):
+                return False
+        elif fnmatch.fnmatchcase(host, pat):
+            matched = True
+    return matched
 
 
 def parse_ssh_config(text: str) -> list[dict[str, Any]]:
-    hosts: list[dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
     in_match = False
 
     for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+        line = _strip_ssh_comment(raw_line).strip()
+        if not line:
             continue
         m = re.match(r"^([A-Za-z0-9_-]+)\s*(?:=\s*|\s+)(.+)$", line)
         if not m:
             continue
-        key, val = m.group(1).lower(), m.group(2).strip().strip('"')
+        key, raw_val = m.group(1).lower(), m.group(2).strip()
         if key == "match":
             in_match = True
             current = None
             continue
         if key == "host":
             in_match = False
-            aliases = [a for a in val.split() if "*" not in a and "?" not in a and not a.startswith("!")]
-            if not aliases:
+            patterns = [p for p in _split_ssh_tokens(raw_val) if p]
+            if not patterns:
                 current = None
                 continue
-            now = iso_now()
-            current = {
-                "id": str(uuid.uuid4()).upper(),
-                "label": aliases[0],
-                "hostname": aliases[0],
-                "port": 22,
-                "username": os.environ.get("USER", "root"),
-                "authMethod": "sshAgent",
-                "tags": ["termius-import"],
-                "keepAliveSeconds": 30,
-                "compression": False,
-                "isFavorite": False,
-                "notes": "Imported from SSH config",
-                "createdAt": now,
-                "updatedAt": now,
-            }
-            hosts.append(current)
+            current = {"patterns": patterns, "options": {}}
+            sections.append(current)
+            continue
+        if key == "include":
             continue
         if in_match or current is None:
             continue
-        if key == "hostname":
-            current["hostname"] = val
-        elif key == "user":
-            current["username"] = val
-        elif key == "port":
-            try:
-                current["port"] = int(val)
-            except ValueError:
-                pass
-        elif key == "compression":
-            current["compression"] = val.lower() in ("yes", "true", "1")
-        elif key == "serveraliveinterval":
-            try:
-                current["keepAliveSeconds"] = int(val)
-            except ValueError:
-                pass
+        val = _unquote_ssh_value(raw_val)
+        opts = current["options"]
+        if key not in opts:
+            opts[key] = val
+
+    wildcard_sections = [
+        sec for sec in sections if any("*" in p or "?" in p for p in sec["patterns"])
+    ]
+
+    now = iso_now()
+    pending: list[tuple[dict[str, Any], str | None]] = []
+    alias_to_id: dict[str, str] = {}
+
+    for sec in sections:
+        for pattern in sec["patterns"]:
+            if "*" in pattern or "?" in pattern or pattern.startswith("!"):
+                continue
+            if pattern in alias_to_id:
+                continue
+
+            def opt(k: str) -> str | None:
+                if k in sec["options"]:
+                    return sec["options"][k]
+                for wsec in wildcard_sections:
+                    if _ssh_section_matches_host(wsec["patterns"], pattern) and k in wsec["options"]:
+                        return wsec["options"][k]
+                return None
+
+            hostname = opt("hostname") or pattern
+            username = opt("user") or os.environ.get("USER", "root")
+            port_val = _safe_int(opt("port"), 22)
+            port = port_val if 1 <= port_val <= 65535 else 22
+            keepalive_val = _safe_int(opt("serveraliveinterval"), 30)
+            keepalive = keepalive_val if keepalive_val >= 0 else 30
+            comp_str = _safe_str(opt("compression")).lower()
+            compression = comp_str in ("yes", "true", "1")
+            raw_ident = opt("identityfile")
+            identity_file = (
+                _expand_ssh_path(raw_ident)
+                if raw_ident and raw_ident.strip().lower() != "none"
+                else None
+            )
+            auth_method = "privateKey" if identity_file else "sshAgent"
+            notes = ["Imported from SSH config"]
+            if identity_file:
+                notes.append(f"IdentityFile: {identity_file}")
+
+            host_id = str(uuid.uuid4()).upper()
+            alias_to_id[pattern] = host_id
+            host_obj: dict[str, Any] = {
+                "id": host_id,
+                "label": pattern,
+                "hostname": hostname,
+                "port": port,
+                "username": username,
+                "authMethod": auth_method,
+                "tags": ["termius-import"],
+                "keepAliveSeconds": keepalive,
+                "compression": compression,
+                "isFavorite": False,
+                "notes": "\n".join(notes),
+                "createdAt": now,
+                "updatedAt": now,
+            }
+            pending.append((host_obj, opt("proxyjump")))
+
+    hosts: list[dict[str, Any]] = []
+    for host_obj, raw_jump in pending:
+        jump = _safe_str(raw_jump).strip()
+        if jump and jump.lower() != "none":
+            hops = [h.strip() for h in jump.split(",") if h.strip()]
+            if len(hops) == 1 and "%" not in hops[0]:
+                target = hops[0].split("@")[-1]
+                if target.startswith("[") and "]" in target:
+                    target = target[1:target.index("]")]
+                elif ":" in target and target.rsplit(":", 1)[1].isdigit():
+                    target = target.rsplit(":", 1)[0]
+                resolved_id = alias_to_id.get(target)
+                if resolved_id == host_obj["id"]:
+                    host_obj["notes"] += f"\nProxyJump: {jump} (ignored self-reference)"
+                elif resolved_id:
+                    host_obj["jumpHostId"] = resolved_id
+                else:
+                    host_obj["notes"] += f"\nProxyJump: {jump}"
+            else:
+                host_obj["notes"] += f"\nProxyJump: {jump}"
+        hosts.append(host_obj)
+
+    hosts_by_id = {h["id"]: h for h in hosts}
+    for start_host in hosts:
+        visiting: set[str] = set()
+        cur: dict[str, Any] | None = start_host
+        while cur is not None and cur.get("jumpHostId"):
+            visiting.add(cur["id"])
+            jid = cur["jumpHostId"]
+            if jid in visiting:
+                target_label = hosts_by_id.get(jid, {}).get("label", jid)
+                cur.pop("jumpHostId", None)
+                cur["notes"] += f"\nProxyJump cycle broken (target: {target_label})"
+                break
+            cur = hosts_by_id.get(jid)
+
     return hosts
 
 
@@ -196,12 +390,13 @@ def parse_termius_json(payload: Any) -> tuple[list[dict[str, Any]], list[dict[st
     for idx, g in enumerate(raw_groups):
         if not isinstance(g, dict):
             continue
-        name = str(g.get("label") or g.get("name") or "").strip()
+        name = _safe_str(_first_present(g, "label", "name")).strip()
         if not name:
             continue
         new_id = str(uuid.uuid4()).upper()
-        old_id = str(g.get("id") or g.get("uid") or name)
-        group_id_map[old_id] = new_id
+        raw_old_id = _first_present(g, "id", "uid")
+        old_id_key = _norm_id(raw_old_id) if raw_old_id is not None else _norm_id(name)
+        group_id_map[old_id_key] = new_id
         groups.append({
             "id": new_id,
             "name": name,
@@ -216,13 +411,14 @@ def parse_termius_json(payload: Any) -> tuple[list[dict[str, Any]], list[dict[st
     for h in raw_hosts:
         if not isinstance(h, dict):
             continue
-        hostname = str(h.get("address") or h.get("hostname") or h.get("host") or "").strip()
+        hostname = _safe_str(_first_present(h, "address", "hostname", "host")).strip()
         if not hostname:
             continue
         entry = _make_host(h, now)
-        raw_gid = h.get("group_id") or h.get("groupId") or h.get("group")
-        if raw_gid is not None and str(raw_gid) in group_id_map:
-            entry["groupId"] = group_id_map[str(raw_gid)]
+        raw_gid = _first_present(h, "group_id", "groupId", "group")
+        gid_key = _norm_id(raw_gid)
+        if raw_gid is not None and gid_key in group_id_map:
+            entry["groupId"] = group_id_map[gid_key]
         hosts.append(entry)
 
     # Snippets
@@ -232,7 +428,7 @@ def parse_termius_json(payload: Any) -> tuple[list[dict[str, Any]], list[dict[st
     for s in raw_snippets:
         if not isinstance(s, dict):
             continue
-        cmd = str(s.get("script") or s.get("command") or s.get("content") or s.get("body") or "").strip()
+        cmd = _safe_str(_first_present(s, "script", "command", "content", "body")).strip()
         if not cmd:
             continue
         snippets.append(_make_snippet(s, cmd, now))
@@ -241,26 +437,30 @@ def parse_termius_json(payload: Any) -> tuple[list[dict[str, Any]], list[dict[st
 
 
 def _make_host(h: dict[str, Any], now: str) -> dict[str, Any]:
-    hostname = str(h.get("address") or h.get("hostname") or h.get("host") or "").strip()
-    label = str(h.get("label") or h.get("name") or h.get("alias") or hostname).strip()
+    hostname = _safe_str(_first_present(h, "address", "hostname", "host")).strip()
+    label = _safe_str(_first_present(h, "label", "name", "alias"), hostname).strip() or hostname
     ssh_cfg = h.get("ssh_config") if isinstance(h.get("ssh_config"), dict) else {}
-    username = str(
-        h.get("username")
-        or h.get("user")
-        or ssh_cfg.get("username")
-        or ssh_cfg.get("user")
+    username = (
+        _safe_str(
+            _first_present(h, "username", "user")
+            or _first_present(ssh_cfg, "username", "user")
+            or "root"
+        ).strip()
         or "root"
-    ).strip() or "root"
-    port_raw = h.get("port") or ssh_cfg.get("port") or 22
-    try:
-        port = int(port_raw)
-    except (TypeError, ValueError):
+    )
+    port_raw = _first_present(h, "port")
+    if port_raw is None:
+        port_raw = _first_present(ssh_cfg, "port")
+    port = _safe_int(port_raw, 22)
+    if not (1 <= port <= 65535):
         port = 22
     tags_raw = h.get("tags") or []
-    tags = [str(t) for t in tags_raw if str(t).strip()] if isinstance(tags_raw, list) else []
+    tags = [_safe_str(t).strip() for t in tags_raw if _safe_str(t).strip()] if isinstance(tags_raw, list) else []
     if "termius" not in [t.lower() for t in tags]:
         tags.append("termius")
-    startup = h.get("startup_snippet") or h.get("startupSnippet") or None
+    startup = _first_present(h, "startup_snippet", "startupSnippet")
+    startup_str = _safe_str(startup).strip() or None
+    notes = _safe_str(_first_present(h, "notes", "comment"), "Imported from Termius")
     return {
         "id": str(uuid.uuid4()).upper(),
         "label": label,
@@ -269,32 +469,37 @@ def _make_host(h: dict[str, Any], now: str) -> dict[str, Any]:
         "username": username,
         "authMethod": "sshAgent",
         "tags": tags,
-        "startupSnippet": str(startup) if startup else None,
+        "startupSnippet": startup_str,
         "keepAliveSeconds": 30,
         "compression": False,
         "isFavorite": bool(h.get("isFavorite") or h.get("pinned") or False),
-        "notes": str(h.get("notes") or h.get("comment") or "Imported from Termius"),
+        "notes": notes,
         "createdAt": now,
         "updatedAt": now,
     }
 
 
 def _make_snippet(s: dict[str, Any], cmd: str, now: str) -> dict[str, Any]:
-    label = str(s.get("label") or s.get("name") or s.get("title") or cmd.splitlines()[0][:48]).strip()
-    category = str(s.get("category") or s.get("package") or s.get("folder") or "Termius").strip() or "Termius"
+    first_line = cmd.splitlines()[0][:48] if cmd.splitlines() else cmd[:48]
+    label = _safe_str(_first_present(s, "label", "name", "title"), first_line).strip() or first_line
+    category = _safe_str(_first_present(s, "category", "package", "folder"), "Termius").strip() or "Termius"
+    sub_category = _safe_str(_first_present(s, "subCategory", "sub_category")).strip() or None
     tags_raw = s.get("tags") or []
-    tags = [str(t) for t in tags_raw if str(t).strip()] if isinstance(tags_raw, list) else []
-    return {
+    tags = [_safe_str(t).strip() for t in tags_raw if _safe_str(t).strip()] if isinstance(tags_raw, list) else []
+    payload: dict[str, Any] = {
         "id": str(uuid.uuid4()).upper(),
         "label": label,
         "command": cmd,
         "category": category,
         "tags": tags,
-        "autoExecute": bool(s.get("autoExecute", True)),
-        "usageCount": int(s.get("usageCount") or 0),
+        "autoExecute": bool(s.get("autoExecute", True)) if s.get("autoExecute") is not None else True,
+        "usageCount": max(0, _safe_int(s.get("usageCount"), 0)),
         "createdAt": now,
         "updatedAt": now,
     }
+    if sub_category:
+        payload["subCategory"] = sub_category
+    return payload
 
 
 def merge_into_vault(
@@ -308,10 +513,10 @@ def merge_into_vault(
         if not groups and not hosts and not snippets:
             raise ValueError("Refusing to replace sample data when imported dataset is empty.")
 
-        existing_hosts_list = vault.get("hosts", [])
-        existing_groups_list = vault.get("groups", [])
-        existing_snippets_list = vault.get("snippets", [])
-        existing_pf_list = vault.get("portForwards", [])
+        existing_hosts_list = [h for h in (vault.get("hosts") or []) if isinstance(h, dict)]
+        existing_groups_list = [g for g in (vault.get("groups") or []) if isinstance(g, dict)]
+        existing_snippets_list = [s for s in (vault.get("snippets") or []) if isinstance(s, dict)]
+        existing_pf_list = [pf for pf in (vault.get("portForwards") or []) if isinstance(pf, dict)]
 
         hosts_by_id = {_norm_id(h.get("id")): h for h in existing_hosts_list if _norm_id(h.get("id"))}
         user_hosts = [h for h in existing_hosts_list if _norm_id(h.get("id")) not in SAMPLE_HOST_IDS]
@@ -363,19 +568,42 @@ def merge_into_vault(
             if _norm_id(g.get("id")) not in SAMPLE_GROUP_IDS
             or _norm_id(g.get("id")) in protected_sample_group_ids
         ]
-        vault["hosts"] = kept_hosts
-        vault["snippets"] = [
+        surviving_snippets = [
             s for s in existing_snippets_list if _norm_id(s.get("id")) not in SAMPLE_SNIPPET_IDS
         ]
+        removed_sample_host_ids = SAMPLE_HOST_IDS - protected_sample_host_ids
+        removed_sample_group_ids = SAMPLE_GROUP_IDS - protected_sample_group_ids
+        for snip in surviving_snippets:
+            scope = snip.get("scope")
+            if isinstance(scope, dict):
+                for key in ("includedHostIds", "excludedHostIds"):
+                    arr = scope.get(key)
+                    if isinstance(arr, list):
+                        scope[key] = [item for item in arr if _norm_id(item) not in removed_sample_host_ids]
+                for key in ("includedGroupIds", "excludedGroupIds"):
+                    arr = scope.get(key)
+                    if isinstance(arr, list):
+                        scope[key] = [item for item in arr if _norm_id(item) not in removed_sample_group_ids]
+
+        vault["hosts"] = kept_hosts
+        vault["snippets"] = surviving_snippets
         # Remove sample portForwards (including those pointing to removed sample hosts) while preserving all user portForwards.
         vault["portForwards"] = user_port_forwards
         # Preserve vault["keys"] untouched.
 
-    existing_group_names = {g.get("name", "").lower(): g["id"] for g in vault["groups"]}
+    vault["groups"] = [g for g in (vault.get("groups") or []) if isinstance(g, dict)]
+    vault["hosts"] = [h for h in (vault.get("hosts") or []) if isinstance(h, dict)]
+    vault["snippets"] = [s for s in (vault.get("snippets") or []) if isinstance(s, dict)]
+
+    existing_group_names = {
+        _safe_str(g.get("name")).lower(): g["id"]
+        for g in vault["groups"]
+        if g.get("id") is not None
+    }
     added_groups = 0
     group_remap: dict[str, str] = {}
     for g in groups:
-        key = g["name"].lower()
+        key = _safe_str(g.get("name")).lower()
         if key in existing_group_names:
             group_remap[g["id"]] = existing_group_names[key]
         else:
@@ -385,23 +613,33 @@ def merge_into_vault(
             added_groups += 1
 
     existing_hosts = {
-        (h.get("label", "").lower(), h.get("hostname", "").lower(), int(h.get("port", 22)), h.get("username", "").lower())
+        (
+            _safe_str(h.get("label")).lower(),
+            _safe_str(h.get("hostname")).lower(),
+            _safe_int(h.get("port"), 22),
+            _safe_str(h.get("username")).lower(),
+        )
         for h in vault["hosts"]
     }
     added_hosts = 0
     for h in hosts:
         if h.get("groupId") in group_remap:
             h["groupId"] = group_remap[h["groupId"]]
-        sig = (h["label"].lower(), h["hostname"].lower(), int(h["port"]), h["username"].lower())
+        sig = (
+            _safe_str(h.get("label")).lower(),
+            _safe_str(h.get("hostname")).lower(),
+            _safe_int(h.get("port"), 22),
+            _safe_str(h.get("username")).lower(),
+        )
         if sig not in existing_hosts:
             vault["hosts"].append(h)
             existing_hosts.add(sig)
             added_hosts += 1
 
-    existing_snippets = {s.get("command", "").strip() for s in vault["snippets"]}
+    existing_snippets = {_safe_str(s.get("command")).strip() for s in vault["snippets"]}
     added_snippets = 0
     for s in snippets:
-        cmd_sig = s["command"].strip()
+        cmd_sig = _safe_str(s.get("command")).strip()
         if cmd_sig and cmd_sig not in existing_snippets:
             vault["snippets"].append(s)
             existing_snippets.add(cmd_sig)
@@ -422,32 +660,36 @@ def main() -> int:
         print(f"Error: file not found: {src}", file=sys.stderr)
         return 1
 
-    text = src.read_text(encoding="utf-8")
-    groups: list[dict[str, Any]] = []
-    hosts: list[dict[str, Any]] = []
-    snippets: list[dict[str, Any]] = []
+    try:
+        text = src.read_text(encoding="utf-8")
+        groups: list[dict[str, Any]] = []
+        hosts: list[dict[str, Any]] = []
+        snippets: list[dict[str, Any]] = []
 
-    if src.suffix.lower() == ".json":
-        payload = json.loads(text)
-        groups, hosts, snippets = parse_termius_json(payload)
-    else:
-        try:
+        if src.suffix.lower() == ".json":
             payload = json.loads(text)
             groups, hosts, snippets = parse_termius_json(payload)
-        except json.JSONDecodeError:
-            hosts = parse_ssh_config(text)
+        else:
+            try:
+                payload = json.loads(text)
+                groups, hosts, snippets = parse_termius_json(payload)
+            except json.JSONDecodeError:
+                hosts = parse_ssh_config(text)
 
-    if args.replace_samples and not groups and not hosts and not snippets:
-        print(
-            "Error: no groups, hosts, or snippets were parsed from input; refusing to modify vault with --replace-samples.",
-            file=sys.stderr,
-        )
+        if args.replace_samples and not groups and not hosts and not snippets:
+            print(
+                "Error: no groups, hosts, or snippets were parsed from input; refusing to modify vault with --replace-samples.",
+                file=sys.stderr,
+            )
+            return 1
+
+        vault_path = Path(args.vault).expanduser()
+        vault = load_vault(vault_path)
+        ag, ah, asn = merge_into_vault(vault, groups, hosts, snippets, replace_samples=args.replace_samples)
+        save_vault_atomic(vault_path, vault)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
-
-    vault_path = Path(args.vault).expanduser()
-    vault = load_vault(vault_path)
-    ag, ah, asn = merge_into_vault(vault, groups, hosts, snippets, replace_samples=args.replace_samples)
-    save_vault_atomic(vault_path, vault)
 
     print(f"Imported into {vault_path}: +{ag} groups, +{ah} hosts, +{asn} snippets")
     return 0

@@ -182,7 +182,8 @@ public final class TermFlowSwiftTermView: LocalProcessTerminalView {
         paneController?.sendTextToTerminal = { [weak self] text in
             guard let self else { return }
             self.send(txt: text)
-            if self.paneController?.overlayState.isPopoverVisible == true {
+            if self.paneController?.overlayState.isPopoverVisible == true,
+               self.paneController?.isLivePreviewActive == false {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
                     self?.syncCursorAnchor()
                 }
@@ -887,7 +888,14 @@ public final class TermFlowSwiftTermView: LocalProcessTerminalView {
         let bottomOfCaretInTopLeftCoords = bounds.height - frame.minY
         let clampedY = max(frame.height, min(bottomOfCaretInTopLeftCoords, bounds.height))
         if abs(controller.cursorAnchorPoint.y - clampedY) > 0.5 {
-            syncCursorAnchor()
+            if controller.isLivePreviewActive {
+                controller.overlayState.applyAnchor(
+                    point: CGPoint(x: controller.cursorAnchorPoint.x, y: clampedY),
+                    cellHeight: frame.height
+                )
+            } else {
+                syncCursorAnchor()
+            }
         }
     }
 

@@ -1463,9 +1463,9 @@ final class StorageAndImportersTests: XCTestCase {
         XCTAssertEqual(store.snippets.first(where: { $0.id == s2.id })?.category, "容器运维")
         XCTAssertEqual(store.snippets.first(where: { $0.id == s3.id })?.category, "系统")
 
-        // Blank category normalizes to 通用
+        // Blank category normalizes to 未分组
         store.updateSnippetsCategory(ids: [s3.id], category: "   ")
-        XCTAssertEqual(store.snippets.first(where: { $0.id == s3.id })?.category, "通用")
+        XCTAssertEqual(store.snippets.first(where: { $0.id == s3.id })?.category, "未分组")
 
         // Batch delete removes selected snippets in one operation
         store.deleteSnippets(ids: [s1.id, s3.id])
@@ -1534,5 +1534,369 @@ final class StorageAndImportersTests: XCTestCase {
         XCTAssertEqual(reloaded.snippets.first(where: { $0.id == s3.id })?.subCategory, "清理")
         XCTAssertEqual(reloaded.snippets.first(where: { $0.id == s4.id })?.subCategory, "Compose")
         XCTAssertNil(reloaded.snippets.first(where: { $0.id == s1.id })?.subCategory)
+    }
+
+    @MainActor
+    func testVaultStoreFlushPendingSaveCleansOrphanSecretsAfterBackgroundSaveStarts() async throws {
+        let tempDir = try makeTempDirectory(name: "vault-flush-orphan-race")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let secrets = InMemorySecretStore()
+        try secrets.saveSecret("top-secret", forKey: "race-secret-1")
+        let store = VaultStore(dataDirectory: tempDir, secrets: secrets)
+        let host = Host(
+            label: "RaceHost",
+            hostname: "10.0.0.5",
+            authMethod: .password,
+            passwordSecretId: "race-secret-1"
+        )
+        store.upsertHost(host)
+        store.flushPendingSaveSynchronously()
+
+        store.deleteHosts(ids: [host.id])
+        // Use a tiny debounce (10ms) so dispatchBackgroundSave starts and clears hasPendingSave
+        store.scheduleSave(delayMilliseconds: 10)
+        try await Task.sleep(nanoseconds: 35_000_000)
+
+        store.flushPendingSaveSynchronously()
+        XCTAssertNil(try secrets.loadSecret(forKey: "race-secret-1"))
+    }
+
+    @MainActor
+    func testVaultStoreUpsertHostsAssignsSortOrderAfterManualOrdering() throws {
+        let tempDir = try makeTempDirectory(name: "vault-upserthosts-sortorder")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = VaultStore(dataDirectory: tempDir, secrets: InMemorySecretStore())
+        let h1 = Host(label: "A", hostname: "10.0.0.1")
+        let h2 = Host(label: "B", hostname: "10.0.0.2")
+        store.upsertHosts([h1, h2])
+        store.moveVaultEntry(.host(h2.id), toTargetId: .localTerminal)
+
+        let h3 = Host(label: "C", hostname: "10.0.0.3")
+        let h4 = Host(label: "D", hostname: "10.0.0.4")
+        store.upsertHosts([h3, h4])
+
+        let sortOrders = Dictionary(uniqueKeysWithValues: store.hosts.map { ($0.label, $0.sortOrder) })
+        XCTAssertNotNil(sortOrders["C"] ?? nil)
+        XCTAssertNotNil(sortOrders["D"] ?? nil)
+        XCTAssertGreaterThan(sortOrders["C"]!!, store.settings.localTerminalSortOrder ?? -1)
+        XCTAssertGreaterThan(sortOrders["D"]!!, sortOrders["C"]!!)
+    }
+
+    @MainActor
+    func testVaultStoreSnippetCategoryConsistencyAndBlankSubFolderRenameGuard() throws {
+        let tempDir = try makeTempDirectory(name: "vault-snippet-blank-guard")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        XCTAssertEqual(Snippet.normalizeCategory("   "), "未分组")
+        let blankSnippet = Snippet(label: "Blank", command: "uptime", category: "  ", subCategory: "Sub")
+        XCTAssertEqual(blankSnippet.categoryDisplayPath, "未分组 / Sub")
+
+        let store = VaultStore(dataDirectory: tempDir, secrets: InMemorySecretStore())
+        store.upsertSnippet(blankSnippet)
+        XCTAssertEqual(store.snippets.first?.category, "未分组")
+
+        // Blank newName must NOT dissolve the subfolder
+        store.renameSnippetSubCategory(inCategory: "未分组", from: "Sub", to: "   ")
+        XCTAssertEqual(store.snippets.first?.subCategory, "Sub")
+    }
+
+    @MainActor
+    func testVaultStoreImportBreaksJumpHostCyclesAndIgnoresDirectoryKeyPath() throws {
+        let tempDir = try makeTempDirectory(name: "vault-import-cycles-dirkey")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let keyDir = tempDir.appendingPathComponent("not-a-key-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: keyDir, withIntermediateDirectories: true)
+
+        let idA = UUID()
+        let idB = UUID()
+        let hostA = Host(id: idA, label: "HostA", hostname: "10.0.0.1", jumpHostId: idB)
+        let hostB = Host(id: idB, label: "HostB", hostname: "10.0.0.2", jumpHostId: idA)
+        let dirKey = SSHKeyEntry(label: "DirKey", privateKeyPath: keyDir.path)
+
+        let snapshot = VaultSnapshot(
+            schemaVersion: 1,
+            groups: [],
+            hosts: [hostA, hostB],
+            keys: [dirKey],
+            snippets: [],
+            portForwards: [],
+            settings: AppSettings()
+        )
+        let store = VaultStore(dataDirectory: tempDir, secrets: InMemorySecretStore())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let snapshotData = try encoder.encode(snapshot)
+        let report = try store.importSnapshotWithReport(snapshotData, merge: false)
+        XCTAssertEqual(report.repairedReferencesCount, 1)
+        XCTAssertEqual(report.missingKeyFilesCount, 1)
+        let importedA = try XCTUnwrap(store.hosts.first(where: { $0.id == idA }))
+        let importedB = try XCTUnwrap(store.hosts.first(where: { $0.id == idB }))
+        XCTAssertTrue(importedA.jumpHostId == nil || importedB.jumpHostId == nil)
+    }
+
+    func testSSHConfigImporterMultiHopProxyJumpIdentityFileNoneNegatedWildcardAndIncludes() throws {
+        let tempDir = try makeTempDirectory(name: "ssh-importer-edge-cases")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let confDir = tempDir.appendingPathComponent("conf.d", isDirectory: true)
+        try FileManager.default.createDirectory(at: confDir, withIntermediateDirectories: true)
+        let mainConfig = tempDir.appendingPathComponent("config")
+        let subConfig = confDir.appendingPathComponent("extra.conf")
+
+        try """
+        Host extra
+            HostName 10.20.30.40
+            User deploy
+            Port 99999
+            ServerAliveInterval -5
+            IdentityFile '~/.ssh/id_one'
+            IdentityFile ~/.ssh/id_two
+        """.write(to: subConfig, atomically: true, encoding: .utf8)
+
+        try """
+        Include conf.d/*.conf
+
+        Host * !excluded
+            User globaluser
+            IdentityFile ~/.ssh/global_key
+
+        Host hop1
+            HostName hop1.example.com
+
+        Host hop2
+            HostName hop2.example.com
+
+        Host target-multi
+            HostName 192.168.50.10
+            ProxyJump hop1, hop2
+            IdentityFile none
+
+        Host excluded
+            HostName 192.168.50.11
+            IdentityFile none
+        """.write(to: mainConfig, atomically: true, encoding: .utf8)
+
+        let importer = SSHConfigImporter()
+        let items = try importer.importDetailedFromFile(at: mainConfig)
+
+        let extra = try XCTUnwrap(items.first(where: { $0.host.label == "extra" }))
+        XCTAssertEqual(extra.host.port, 22)
+        XCTAssertEqual(extra.host.keepAliveSeconds, 30)
+        XCTAssertEqual(extra.identityFilePaths.count, 2)
+        XCTAssertEqual(extra.host.authMethod, .privateKey)
+
+        let multi = try XCTUnwrap(items.first(where: { $0.host.label == "target-multi" }))
+        XCTAssertNil(multi.host.jumpHostId)
+        XCTAssertTrue(multi.host.notes.contains("ProxyJump: hop1, hop2"))
+        XCTAssertFalse(multi.warnings.isEmpty)
+        XCTAssertEqual(multi.host.authMethod, .sshAgent)
+        XCTAssertTrue(multi.identityFilePaths.isEmpty)
+
+        let excluded = try XCTUnwrap(items.first(where: { $0.host.label == "excluded" }))
+        XCTAssertNotEqual(excluded.host.username, "globaluser")
+        XCTAssertEqual(excluded.host.authMethod, .sshAgent)
+        XCTAssertTrue(excluded.identityFilePaths.isEmpty)
+    }
+
+    func testLocalEncryptedSecretStoreRepeatedCorruptKeyLoadsCreateDistinctBackupsWithoutOverwritingEnc() throws {
+        let tempDir = try makeTempDirectory(name: "secret-repeated-corrupt")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = LocalEncryptedSecretStore(directory: tempDir)
+        try store.saveSecret("super-secret", forKey: "k1")
+
+        let keyURL = tempDir.appendingPathComponent("secrets.key")
+        let encURL = tempDir.appendingPathComponent("secrets.enc")
+        let encBefore = try Data(contentsOf: encURL)
+        try Data("bad".utf8).write(to: keyURL)
+
+        XCTAssertThrowsError(try store.loadSecret(forKey: "k1"))
+        XCTAssertThrowsError(try store.loadSecret(forKey: "k1"))
+
+        let backups = try FileManager.default.contentsOfDirectory(atPath: tempDir.path)
+            .filter { $0.hasPrefix("secrets.key.corrupt-") }
+        XCTAssertEqual(backups.count, 2)
+        XCTAssertEqual(try Data(contentsOf: encURL), encBefore)
+    }
+
+    func testImportTermiusExportScriptNullSafetySubCategorySamplePruningAndPermissions() throws {
+        let tempDir = try makeTempDirectory(name: "py-importer-e2e")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let scriptURL = repoRoot.appendingPathComponent("scripts/import-termius-export.py")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: scriptURL.path))
+
+        let vaultURL = tempDir.appendingPathComponent("vault.json")
+        let exportURL = tempDir.appendingPathComponent("export.json")
+
+        // Seed existing vault with null fields, sample items, and a user snippet scoping a sample host ID
+        let existingVaultJSON = """
+        {
+          "schemaVersion": 1,
+          "groups": [
+            {"id": "10000000-0000-0000-0000-000000000001", "name": "SampleGroup", "icon": "folder.fill", "sortOrder": 0}
+          ],
+          "hosts": [
+            {"id": "20000000-0000-0000-0000-000000000001", "label": "SampleHost", "hostname": "10.0.0.1", "port": null, "username": null},
+            {"id": "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA", "label": "UserHost", "hostname": "10.0.0.2", "port": null, "username": "ops"}
+          ],
+          "keys": null,
+          "snippets": [
+            {"id": "40000000-0000-0000-0000-000000000001", "label": "SampleSnip", "command": "echo sample"},
+            {
+              "id": "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB",
+              "label": "UserSnip",
+              "command": "echo user",
+              "scope": {
+                "type": "selected",
+                "includedHostIds": ["20000000-0000-0000-0000-000000000001", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"],
+                "includedGroupIds": ["10000000-0000-0000-0000-000000000001"]
+              }
+            }
+          ],
+          "portForwards": null,
+          "settings": null
+        }
+        """
+        try existingVaultJSON.write(to: vaultURL, atomically: true, encoding: .utf8)
+
+        let exportJSON = """
+        {
+          "groups": [{"id": 0, "name": "ZeroGroup"}],
+          "hosts": [{"label": "App1", "address": "192.168.1.50", "group_id": 0, "port": 2222}],
+          "snippets": [{"label": "Logs", "command": "docker logs -f app", "category": "Docker", "subCategory": "Compose", "usageCount": "not-an-int"}]
+        }
+        """
+        try exportJSON.write(to: exportURL, atomically: true, encoding: .utf8)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [scriptURL.path, exportURL.path, "--vault", vaultURL.path, "--replace-samples"]
+        let stderrPipe = Pipe()
+        process.standardError = stderrPipe
+        process.standardOutput = Pipe()
+        try process.run()
+        process.waitUntilExit()
+        let stderrText = String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(process.terminationStatus, 0, "Importer failed: \(stderrText)")
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: vaultURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o600)
+
+        let updatedData = try Data(contentsOf: vaultURL)
+        let decoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: updatedData) as? [String: Any])
+        let hosts = try XCTUnwrap(decoded["hosts"] as? [[String: Any]])
+        let app1 = try XCTUnwrap(hosts.first(where: { ($0["label"] as? String) == "App1" }))
+        XCTAssertNotNil(app1["groupId"] as? String)
+
+        let snippets = try XCTUnwrap(decoded["snippets"] as? [[String: Any]])
+        let importedSnip = try XCTUnwrap(snippets.first(where: { ($0["label"] as? String) == "Logs" }))
+        XCTAssertEqual(importedSnip["subCategory"] as? String, "Compose")
+
+        let userSnip = try XCTUnwrap(snippets.first(where: { ($0["label"] as? String) == "UserSnip" }))
+        let scope = try XCTUnwrap(userSnip["scope"] as? [String: Any])
+        XCTAssertEqual(scope["includedHostIds"] as? [String], ["AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"])
+        XCTAssertEqual(scope["includedGroupIds"] as? [String], [])
+
+        // Corrupt input exits 1 cleanly without raw traceback
+        let corruptExport = tempDir.appendingPathComponent("corrupt.json")
+        try "{not json".write(to: corruptExport, atomically: true, encoding: .utf8)
+        let badProc = Process()
+        badProc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        badProc.arguments = [scriptURL.path, corruptExport.path, "--vault", vaultURL.path]
+        let badErrPipe = Pipe()
+        badProc.standardError = badErrPipe
+        badProc.standardOutput = Pipe()
+        try badProc.run()
+        badProc.waitUntilExit()
+        let badErr = String(data: badErrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(badProc.terminationStatus, 1)
+        XCTAssertTrue(badErr.contains("Error:"))
+        XCTAssertFalse(badErr.contains("Traceback"))
+    }
+
+    func testSSHConfigAndPythonImporterRejectSelfJumpCyclesAndStripQuotedHostAliases() throws {
+        let sshConfig = """
+        Host *
+            ProxyJump bastion
+
+        Host bastion
+            HostName 1.1.1.1
+
+        Host a
+            HostName 10.0.0.1
+            ProxyJump b
+
+        Host b
+            HostName 10.0.0.2
+            ProxyJump a
+
+        Host "quoted_host"
+            HostName 10.0.0.99
+            User "ops"
+        """
+
+        let importer = SSHConfigImporter()
+        let items = importer.parseDetailed(configText: sshConfig)
+
+        let bastion = try XCTUnwrap(items.first(where: { $0.host.label == "bastion" }))
+        XCTAssertNil(bastion.host.jumpHostId)
+        XCTAssertFalse(bastion.warnings.isEmpty)
+
+        let hostA = try XCTUnwrap(items.first(where: { $0.host.label == "a" }))
+        let hostB = try XCTUnwrap(items.first(where: { $0.host.label == "b" }))
+        XCTAssertTrue(hostA.host.jumpHostId == nil || hostB.host.jumpHostId == nil)
+        XCTAssertFalse(hostA.warnings.isEmpty && hostB.warnings.isEmpty)
+
+        let quoted = try XCTUnwrap(items.first(where: { $0.host.label == "quoted_host" }))
+        XCTAssertEqual(quoted.host.hostname, "10.0.0.99")
+        XCTAssertEqual(quoted.host.username, "ops")
+
+        // Python importer subprocess verification on the same ssh_config
+        let tempDir = try makeTempDirectory(name: "py-importer-sshconfig-cycles")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let scriptURL = repoRoot.appendingPathComponent("scripts/import-termius-export.py")
+        let cfgURL = tempDir.appendingPathComponent("ssh_config")
+        let vaultURL = tempDir.appendingPathComponent("vault.json")
+        try sshConfig.write(to: cfgURL, atomically: true, encoding: .utf8)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [scriptURL.path, cfgURL.path, "--vault", vaultURL.path]
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        proc.standardOutput = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        XCTAssertEqual(proc.terminationStatus, 0, "Python importer failed: \(errText)")
+
+        let data = try Data(contentsOf: vaultURL)
+        let decoded = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let hosts = try XCTUnwrap(decoded["hosts"] as? [[String: Any]])
+
+        let pyBastion = try XCTUnwrap(hosts.first(where: { ($0["label"] as? String) == "bastion" }))
+        XCTAssertNil(pyBastion["jumpHostId"])
+
+        let pyA = try XCTUnwrap(hosts.first(where: { ($0["label"] as? String) == "a" }))
+        let pyB = try XCTUnwrap(hosts.first(where: { ($0["label"] as? String) == "b" }))
+        XCTAssertTrue(pyA["jumpHostId"] == nil || pyB["jumpHostId"] == nil)
+
+        let pyQuoted = try XCTUnwrap(hosts.first(where: { ($0["label"] as? String) == "quoted_host" }))
+        XCTAssertEqual(pyQuoted["hostname"] as? String, "10.0.0.99")
+        XCTAssertEqual(pyQuoted["username"] as? String, "ops")
     }
 }

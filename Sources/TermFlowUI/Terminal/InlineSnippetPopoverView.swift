@@ -85,18 +85,8 @@ public struct InlineSnippetPopoverView: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 let isSelected = hasExplicitSelection && index == selectedIndex
                 let isHovered = !isSelected && hoveredIndex == index
-                let willExecute: Bool = {
-                    switch item.kind {
-                    case .directory, .file:
-                        return false
-                    case .history:
-                        return enterBehavior == .insertAndRun
-                    case .snippet(let snippet):
-                        return (enterBehavior == .insertAndRun) && snippet.autoExecute
-                    }
-                }()
                 Button {
-                    onSelect(index, willExecute)
+                    onSelect(index, false)
                 } label: {
                     HStack(spacing: 8) {
                         iconView(for: item.kind)

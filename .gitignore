@@ -6,4 +6,6 @@ TermFlow.app/
 Packaging/TermFlow.icns
 .DS_Store
 .codex/
+.codegraph/
+*.db
 reports/screenshots/

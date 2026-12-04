@@ -30,6 +30,12 @@ public struct SemanticVersion: Comparable, Sendable, Equatable, Hashable, Custom
         if let plusIndex = trimmed.firstIndex(of: "+") {
             let buildPart = trimmed[trimmed.index(after: plusIndex)...]
             guard !buildPart.isEmpty else { return nil }
+            let buildIds = buildPart.split(separator: ".", omittingEmptySubsequences: false)
+            for id in buildIds {
+                guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else {
+                    return nil
+                }
+            }
             withoutBuild = trimmed[..<plusIndex]
         } else {
             withoutBuild = trimmed[...]
@@ -257,6 +263,7 @@ private struct GitHubReleasePayload: Decodable {
     let body: String?
     let htmlURL: String
     let publishedAt: String?
+    let draft: Bool?
     let assets: [GitHubReleaseAssetPayload]?
 
     enum CodingKeys: String, CodingKey {
@@ -265,6 +272,7 @@ private struct GitHubReleasePayload: Decodable {
         case body
         case htmlURL = "html_url"
         case publishedAt = "published_at"
+        case draft
         case assets
     }
 }
@@ -484,7 +492,9 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
         self.repositoryURL = repositoryURL
         self.latestReleaseAPIURL = latestReleaseAPIURL
         self.expectedBundleIdentifier = expectedBundleIdentifier
-        let resolvedVersion = currentVersionString ?? Self.detectCurrentVersionString()
+        let rawVersion = (currentVersionString ?? Self.detectCurrentVersionString())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedVersion = rawVersion.isEmpty ? "1.0.0" : rawVersion
         self.currentVersionString = resolvedVersion
         self.currentVersion = SemanticVersion(resolvedVersion) ?? SemanticVersion(major: 1, minor: 0, patch: 0)
         self.currentAppBundleURL = currentAppBundleURL
@@ -551,7 +561,13 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
             throw AppUpdateError.invalidResponse(error.localizedDescription)
         }
 
-        guard let htmlURL = URL(string: payload.htmlURL) else {
+        if payload.draft == true {
+            throw AppUpdateError.noPublishedRelease
+        }
+
+        guard let htmlURL = URL(string: payload.htmlURL),
+              htmlURL.scheme?.lowercased() == "https",
+              htmlURL.host?.isEmpty == false else {
             throw AppUpdateError.invalidResponse("无效的 Release 页面链接")
         }
 
@@ -587,7 +603,10 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
     private static func selectPreferredAsset(from assets: [GitHubReleaseAssetPayload]) -> ResolvedAsset? {
         let valid: [ResolvedAsset] = assets.compactMap { asset in
             let trimmedName = asset.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty, let url = URL(string: asset.browserDownloadURL) else {
+            guard !trimmedName.isEmpty,
+                  let url = URL(string: asset.browserDownloadURL),
+                  url.scheme?.lowercased() == "https",
+                  url.host?.isEmpty == false else {
                 return nil
             }
             return ResolvedAsset(name: trimmedName, url: url, size: asset.size)
@@ -648,10 +667,12 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
             "\(Self.stagingDirectoryPrefix)\(UUID().uuidString)",
             isDirectory: true
         )
-        let zipURL = stagingDir.appendingPathComponent(
-            release.downloadAssetName ?? "TermFlow-update.zip",
-            isDirectory: false
-        )
+        let rawAssetName = release.downloadAssetName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let leafName = URL(fileURLWithPath: rawAssetName).lastPathComponent
+        let safeZipName = (!leafName.isEmpty && leafName != "." && leafName != ".." && !rawAssetName.contains("/") && !rawAssetName.contains("\\"))
+            ? leafName
+            : "TermFlow-update.zip"
+        let zipURL = stagingDir.appendingPathComponent(safeZipName, isDirectory: false)
         let extractDir = stagingDir.appendingPathComponent("extracted", isDirectory: true)
 
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
@@ -728,15 +749,15 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
     private static func locateAppBundle(in extractDir: URL) -> URL? {
         let fm = FileManager.default
         let direct = extractDir.appendingPathComponent("TermFlow.app", isDirectory: true)
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: direct.path, isDirectory: &isDir), isDir.boolValue {
+        let directValues = try? direct.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        if directValues?.isSymbolicLink != true, directValues?.isDirectory == true {
             return direct
         }
 
-        // Search up to 2 levels deep (ignoring __MACOSX) for TermFlow.app first, then any .app bundle
+        // Search up to 3 levels deep (ignoring __MACOSX and symlinks) for TermFlow.app first, then any .app bundle
         guard let enumerator = fm.enumerator(
             at: extractDir,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return nil
@@ -744,12 +765,21 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
 
         var fallbackApp: URL?
         for case let itemURL as URL in enumerator {
+            let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
             let name = itemURL.lastPathComponent
             if name == "__MACOSX" {
                 enumerator.skipDescendants()
                 continue
             }
-            if itemURL.pathExtension.lowercased() == "app" {
+            if enumerator.level > 3 {
+                enumerator.skipDescendants()
+                continue
+            }
+            if itemURL.pathExtension.lowercased() == "app" && values?.isDirectory == true {
                 enumerator.skipDescendants()
                 if name == "TermFlow.app" {
                     return itemURL
@@ -798,6 +828,12 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
         }
 
         let fm = FileManager.default
+        let stagedPlistURL = stagedAppURL.appendingPathComponent("Contents/Info.plist", isDirectory: false)
+        guard fm.fileExists(atPath: stagedAppURL.path),
+              fm.fileExists(atPath: stagedPlistURL.path) else {
+            throw AppUpdateError.appBundleNotFoundInArchive
+        }
+
         let targetParent = targetAppURL.deletingLastPathComponent()
         guard fm.isWritableFile(atPath: targetParent.path) else {
             throw AppUpdateError.targetNotWritable(path: targetParent.path)
@@ -861,6 +897,7 @@ public final class AppUpdateService: AppUpdateServiceProtocol, Sendable {
         if [ -n "$STAGING_ROOT" ]; then
             rm -rf "$STAGING_ROOT" 2>/dev/null || true
         fi
+        rm -f "$0" 2>/dev/null || true
         """
 
         do {

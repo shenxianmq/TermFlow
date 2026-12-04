@@ -258,6 +258,8 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
             portFlag: "-p",
             config: config,
             enableMultiplexing: false,
+            forbidMultiplexing: true,
+            ignoredExtraOptionKeys: ["controlmaster", "controlpath", "controlpersist", "loglevel"],
             leadingArguments: leading,
             trailingArguments: [],
             forceBatchModeIfNoAskPass: true
@@ -271,6 +273,8 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
         portFlag: String,
         config: SSHResolvedConfig,
         enableMultiplexing: Bool,
+        forbidMultiplexing: Bool = false,
+        ignoredExtraOptionKeys: Set<String> = [],
         leadingArguments: [String],
         trailingArguments: [String],
         forceBatchModeIfNoAskPass: Bool = false,
@@ -279,6 +283,9 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
         // 1. Validate ALL parameters and extra SSH options BEFORE creating any ephemeral files.
         let hostname = try validateToken(config.host.hostname, fieldName: "hostname", allowEmpty: false)
         let username = try validateToken(config.host.username, fieldName: "username", allowEmpty: true)
+        if config.host.port > 65535 {
+            throw TermFlowEngineError.invalidConfiguration("Host port \(config.host.port) exceeds 65535")
+        }
 
         let expandedKeyPath: String?
         if let keyPath = config.privateKeyPath?.trimmingCharacters(in: .whitespacesAndNewlines), !keyPath.isEmpty {
@@ -302,6 +309,9 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
             let jumpHostName = try validateToken(jump.host.hostname, fieldName: "jumpHost.hostname", allowEmpty: true)
             if !jumpHostName.isEmpty {
                 let jumpUser = try validateToken(jump.host.username, fieldName: "jumpHost.username", allowEmpty: true)
+                if jump.host.port > 65535 {
+                    throw TermFlowEngineError.invalidConfiguration("Jump host port \(jump.host.port) exceeds 65535")
+                }
                 let jumpPort: Int? = jump.host.port > 0 ? jump.host.port : nil
                 let expandedJumpKeyPath: String?
                 if let rawJumpKey = jump.privateKeyPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawJumpKey.isEmpty {
@@ -336,6 +346,9 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
         for key in config.extraSSHOptions.keys.sorted() {
             guard let value = config.extraSSHOptions[key] else { continue }
             try validateExtraSSHOption(key: key, value: value)
+            if ignoredExtraOptionKeys.contains(key.lowercased()) {
+                continue
+            }
             validatedExtraOptions.append((key: key, value: value))
         }
 
@@ -429,7 +442,7 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
                     extraOptionsLowerMap: extraOptionsLowerMap
                 )
                 if !extraKeysLower.contains("proxycommand") {
-                    args.append(contentsOf: ["-o", "ProxyCommand=\(proxyScriptPath) %h %p"])
+                    args.append(contentsOf: ["-o", "ProxyCommand=\(Self.shellSingleQuoted(proxyScriptPath)) %h %p"])
                 }
             } else {
                 let formattedJumpHost: String
@@ -460,7 +473,7 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
         }
 
         // ControlMaster / ControlPersist multiplexing using a short temp socket path (< 104 bytes)
-        if enableMultiplexing && !requiresAuthSentinel {
+        if enableMultiplexing && !requiresAuthSentinel && !forbidMultiplexing {
             let controlMasterValue = extraOptionsLowerMap["controlmaster"]?.lowercased()
             if controlMasterValue != "no" {
                 if !extraKeysLower.contains("controlmaster") {
@@ -481,10 +494,10 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
                 }
             }
         } else {
-            if requiresAuthSentinel || !extraKeysLower.contains("controlmaster") {
+            if requiresAuthSentinel || forbidMultiplexing || !extraKeysLower.contains("controlmaster") {
                 args.append(contentsOf: ["-o", "ControlMaster=no"])
             }
-            if requiresAuthSentinel || !extraKeysLower.contains("controlpath") {
+            if requiresAuthSentinel || forbidMultiplexing || !extraKeysLower.contains("controlpath") {
                 args.append(contentsOf: ["-o", "ControlPath=none"])
             }
         }
@@ -649,7 +662,7 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
             "target",
             host.id.uuidString,
             host.username,
-            resolvedHostname,
+            resolvedHostname.lowercased(),
             host.port > 0 ? String(host.port) : "inherit",
             host.authMethod.rawValue,
             expandedKeyPath ?? ""
@@ -659,7 +672,7 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
                 "jump",
                 jump.host.id.uuidString,
                 jump.host.username,
-                jump.host.hostname.trimmingCharacters(in: .whitespacesAndNewlines),
+                jump.host.hostname.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                 jump.host.port > 0 ? String(jump.host.port) : "inherit",
                 jump.host.authMethod.rawValue,
                 expandedJumpKeyPath ?? ""
@@ -688,11 +701,31 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
             socketPath = fallbackDir.appendingPathComponent("s-\(shortHash)").path
         }
 
-        try? FileManager.default.createDirectory(
-            at: socketDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
+        let currentUID = getuid()
+        var dirStat = stat()
+        if Darwin.lstat(socketDir.path, &dirStat) != 0 && errno == ENOENT {
+            try? FileManager.default.createDirectory(
+                at: socketDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+        }
+        guard Darwin.lstat(socketDir.path, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR,
+              dirStat.st_uid == currentUID
+        else {
+            return "none"
+        }
+        if (dirStat.st_mode & 0o777) != 0o700 {
+            _ = Darwin.chmod(socketDir.path, 0o700)
+            guard Darwin.lstat(socketDir.path, &dirStat) == 0,
+                  (dirStat.st_mode & S_IFMT) == S_IFDIR,
+                  dirStat.st_uid == currentUID,
+                  (dirStat.st_mode & 0o777) == 0o700
+            else {
+                return "none"
+            }
+        }
         return socketPath
     }
 
@@ -868,8 +901,9 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
             raw_prompt="${1:-}"
             nl='
             '
+            cr=$(printf '\r')
             case "$raw_prompt" in
-              *"$nl"*)
+              *"$nl"*|*"$cr"*)
                 exit 1
                 ;;
             esac
@@ -898,10 +932,10 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
               *)
                 trimmed=$(printf '%s' "$raw_prompt" | /usr/bin/sed 's/[[:space:]]*$//' | /usr/bin/tr 'A-Z' 'a-z')
                 case "$trimmed" in
-                  'enter '*|'retype '*)
+                  'enter '*|'retype '*|*'old password'*|*'new password'*|*'one-time'*|*'verification code'*|*'otp '*|*passphrase*|*authenticity*|*yes/no*)
                     exit 1
                     ;;
-                  *"'s password:")
+                  'password:'|'password for '*:|*"'s password:")
                     ;;
                   *)
                     exit 1
@@ -994,6 +1028,21 @@ public final class SSHLaunchBuilder: SSHLaunchBuilderProtocol, Sendable {
 
         if jump.host.compression {
             sshArgs.append("-C")
+        }
+
+        if jump.host.keepAliveSeconds > 0 {
+            sshArgs.append("-o ServerAliveInterval=\(jump.host.keepAliveSeconds)")
+            sshArgs.append("-o ServerAliveCountMax=3")
+        }
+
+        if let identityAgent = extraOptionsLowerMap["identityagent"] {
+            sshArgs.append("-o \(Self.shellSingleQuoted("IdentityAgent=\(identityAgent)"))")
+        }
+        if let connectTimeout = extraOptionsLowerMap["connecttimeout"] {
+            sshArgs.append("-o \(Self.shellSingleQuoted("ConnectTimeout=\(connectTimeout)"))")
+        }
+        if let logLevel = extraOptionsLowerMap["loglevel"] {
+            sshArgs.append("-o \(Self.shellSingleQuoted("LogLevel=\(logLevel)"))")
         }
 
         if let strictOpt = extraOptionsLowerMap["stricthostkeychecking"] {

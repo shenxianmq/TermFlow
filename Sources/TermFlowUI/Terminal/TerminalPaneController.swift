@@ -314,6 +314,13 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
     private var lastKnownSettings: AppSettings = AppSettings()
     private var lastAnchoredLookupDirectory: String?
     private var didPrefetchInitialDirectories: Bool = false
+    private var livePreviewOriginalLine: String?
+    private var livePreviewActiveItemId: String?
+    private var livePreviewDisplayedLine: String?
+
+    public var isLivePreviewActive: Bool {
+        livePreviewOriginalLine != nil
+    }
 
     public init(
         id: UUID = UUID(),
@@ -370,20 +377,27 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
         if isPopoverVisible && !completions.isEmpty {
             switch event {
             case .upArrow:
+                let nextIndex: Int
                 if !hasExplicitSelection {
-                    overlayState.applySelection(index: completions.count - 1, explicit: true)
+                    nextIndex = completions.count - 1
                 } else {
-                    overlayState.applySelection(index: (selectedMatchIndex - 1 + completions.count) % completions.count, explicit: true)
+                    nextIndex = (selectedMatchIndex - 1 + completions.count) % completions.count
                 }
+                overlayState.applySelection(index: nextIndex, explicit: true)
+                applyLivePreview(for: completions[nextIndex])
                 return true
             case .downArrow:
+                let nextIndex: Int
                 if !hasExplicitSelection {
-                    overlayState.applySelection(index: 0, explicit: true)
+                    nextIndex = 0
                 } else {
-                    overlayState.applySelection(index: (selectedMatchIndex + 1) % completions.count, explicit: true)
+                    nextIndex = (selectedMatchIndex + 1) % completions.count
                 }
+                overlayState.applySelection(index: nextIndex, explicit: true)
+                applyLivePreview(for: completions[nextIndex])
                 return true
             case .escape:
+                restoreLivePreviewIfNeeded()
                 tracker.dismissCurrentLine()
                 hidePopover()
                 return true
@@ -401,19 +415,9 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
                 return true
             case .returnKey:
                 if hasExplicitSelection, let item = currentSelectedCompletion {
-                    let shouldExecute: Bool
-                    switch item.kind {
-                    case .directory, .file:
-                        // Never auto-execute filesystem path completions on Enter (safety for rm/mv/etc.)
-                        shouldExecute = false
-                    case .history:
-                        shouldExecute = (settings.snippetEnterBehavior == .insertAndRun)
-                    case .snippet(let snippet):
-                        shouldExecute = (settings.snippetEnterBehavior == .insertAndRun) && snippet.autoExecute
-                    }
                     applyCompletion(
                         item,
-                        execute: shouldExecute,
+                        execute: false,
                         triggerSubdirectoryRefresh: false,
                         snippets: snippets,
                         settings: settings,
@@ -421,11 +425,29 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
                     )
                     return true
                 }
+                clearLivePreviewState()
                 hidePopover()
                 handleSubmittedCommandSideEffects(rawLine: currentState.currentLine, isSensitive: false)
                 updateTracker(for: .returnKey)
                 return false
             default:
+                if isLivePreviewActive {
+                    let previewedSnippetId = (livePreviewActiveItemId != nil) ? currentSelectedCompletion?.snippet?.id : nil
+                    clearLivePreviewState()
+                    hidePopover()
+                    switch event {
+                    case .ctrlU, .ctrlC:
+                        updateTracker(for: event)
+                        return false
+                    default:
+                        if let snippetId = previewedSnippetId {
+                            onSnippetUsed(snippetId)
+                        }
+                        updateTracker(for: event)
+                        tracker.dismissCurrentLine()
+                        return false
+                    }
+                }
                 break
             }
         }
@@ -573,17 +595,31 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
         settings: AppSettings,
         onSnippetUsed: (UUID) -> Void
     ) {
+        let savedOriginalLine = livePreviewOriginalLine
+        let alreadyOnScreen = (livePreviewActiveItemId == item.id && livePreviewDisplayedLine == tracker.state.currentLine)
+        clearLivePreviewState()
+
         switch item.kind {
         case .directory(_, let replacementToken, let typedTokenLength):
             hidePopover()
             guard !isSessionClosed, sessionStatus.isConnected, let send = sendTextToTerminal else { return }
-            let payload = tracker.buildTokenReplacementPayload(
-                typedTokenLength: typedTokenLength,
-                replacement: replacementToken,
-                execute: false
-            )
-            send(payload)
-            tracker.replaceTrailingToken(typedTokenLength: typedTokenLength, with: replacementToken)
+            if !alreadyOnScreen {
+                if let originalLine = savedOriginalLine {
+                    let removeCount = min(max(0, typedTokenLength), originalLine.count)
+                    let targetLine = String(originalLine.dropLast(removeCount)) + replacementToken
+                    let payload = tracker.buildReplacementPayload(for: targetLine, execute: false)
+                    send(payload)
+                    tracker.replaceCurrentLine(with: targetLine, dismiss: false)
+                } else {
+                    let payload = tracker.buildTokenReplacementPayload(
+                        typedTokenLength: typedTokenLength,
+                        replacement: replacementToken,
+                        execute: false
+                    )
+                    send(payload)
+                    tracker.replaceTrailingToken(typedTokenLength: typedTokenLength, with: replacementToken)
+                }
+            }
             if triggerSubdirectoryRefresh {
                 refreshMatches(snippets: snippets, settings: settings)
             } else {
@@ -593,32 +629,110 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
         case .file(_, let replacementToken, let typedTokenLength):
             hidePopover()
             guard !isSessionClosed, sessionStatus.isConnected, let send = sendTextToTerminal else { return }
-            let payload = tracker.buildTokenReplacementPayload(
-                typedTokenLength: typedTokenLength,
-                replacement: replacementToken,
-                execute: false
-            )
-            send(payload)
-            tracker.replaceTrailingToken(typedTokenLength: typedTokenLength, with: replacementToken)
+            if !alreadyOnScreen {
+                if let originalLine = savedOriginalLine {
+                    let removeCount = min(max(0, typedTokenLength), originalLine.count)
+                    let targetLine = String(originalLine.dropLast(removeCount)) + replacementToken
+                    let payload = tracker.buildReplacementPayload(for: targetLine, execute: false)
+                    send(payload)
+                    tracker.replaceCurrentLine(with: targetLine, dismiss: false)
+                } else {
+                    let payload = tracker.buildTokenReplacementPayload(
+                        typedTokenLength: typedTokenLength,
+                        replacement: replacementToken,
+                        execute: false
+                    )
+                    send(payload)
+                    tracker.replaceTrailingToken(typedTokenLength: typedTokenLength, with: replacementToken)
+                }
+            }
             tracker.dismissCurrentLine()
 
         case .history(let command):
             hidePopover()
             guard !isSessionClosed, sessionStatus.isConnected, let send = sendTextToTerminal else { return }
-            let payload = tracker.buildReplacementPayload(for: command, execute: execute)
-            send(payload)
-            if execute {
-                handleSubmittedCommandSideEffects(rawLine: command, isSensitive: false)
-                tracker.handleEnter()
-            } else {
-                tracker.reset()
-                tracker.handleUserInputText(command)
+            if alreadyOnScreen && !execute {
                 tracker.dismissCurrentLine()
+            } else {
+                let payload = tracker.buildReplacementPayload(for: command, execute: execute)
+                send(payload)
+                if execute {
+                    handleSubmittedCommandSideEffects(rawLine: command, isSensitive: false)
+                    tracker.handleEnter()
+                } else {
+                    tracker.replaceCurrentLine(with: command, dismiss: true)
+                }
             }
 
         case .snippet(let snippet):
-            applySnippet(snippet, execute: execute, replaceTypedPrefix: true, onSnippetUsed: onSnippetUsed)
+            let variables = SnippetMatcher.extractVariables(from: snippet.command)
+            if variables.isEmpty && alreadyOnScreen && !execute {
+                hidePopover()
+                guard !isSessionClosed else { return }
+                tracker.dismissCurrentLine()
+                onSnippetUsed(snippet.id)
+            } else {
+                applySnippet(snippet, execute: execute, replaceTypedPrefix: true, onSnippetUsed: onSnippetUsed)
+            }
         }
+    }
+
+    private func livePreviewLine(for item: TerminalCompletionItem, originalLine: String) -> String? {
+        switch item.kind {
+        case .snippet(let snippet):
+            let cmd = snippet.command
+            guard !cmd.contains("\n"), !cmd.contains("\r") else { return nil }
+            return cmd
+        case .history(let command):
+            guard !command.contains("\n"), !command.contains("\r") else { return nil }
+            return command
+        case .directory(_, let replacementToken, let typedTokenLength),
+             .file(_, let replacementToken, let typedTokenLength):
+            guard !replacementToken.contains("\n"), !replacementToken.contains("\r") else { return nil }
+            let removeCount = min(max(0, typedTokenLength), originalLine.count)
+            return String(originalLine.dropLast(removeCount)) + replacementToken
+        }
+    }
+
+    private func applyLivePreview(for item: TerminalCompletionItem) {
+        guard !isSessionClosed, sessionStatus.isConnected, let send = sendTextToTerminal else { return }
+        if livePreviewOriginalLine == nil {
+            livePreviewOriginalLine = tracker.state.currentLine
+        }
+        let originalLine = livePreviewOriginalLine ?? tracker.state.currentLine
+        let candidateLine = livePreviewLine(for: item, originalLine: originalLine)
+        let targetLine = candidateLine ?? originalLine
+
+        if tracker.state.currentLine != targetLine {
+            let payload = tracker.buildIncrementalReplacementPayload(for: targetLine, execute: false)
+            send(payload)
+            tracker.replaceCurrentLine(with: targetLine, dismiss: false)
+        }
+
+        if let candidateLine {
+            livePreviewActiveItemId = item.id
+            livePreviewDisplayedLine = candidateLine
+        } else {
+            livePreviewActiveItemId = nil
+            livePreviewDisplayedLine = nil
+        }
+    }
+
+    private func restoreLivePreviewIfNeeded() {
+        guard let originalLine = livePreviewOriginalLine else { return }
+        clearLivePreviewState()
+        guard !isSessionClosed, sessionStatus.isConnected, let send = sendTextToTerminal else { return }
+        if tracker.state.currentLine != originalLine {
+            let payload = tracker.buildIncrementalReplacementPayload(for: originalLine, execute: false)
+            send(payload)
+            tracker.replaceCurrentLine(with: originalLine, dismiss: false)
+        }
+    }
+
+    private func clearLivePreviewState() {
+        livePreviewOriginalLine = nil
+        livePreviewActiveItemId = nil
+        livePreviewDisplayedLine = nil
     }
 
     private static func legacySnippetMatch(from item: TerminalCompletionItem) -> SnippetMatch? {
@@ -689,7 +803,7 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
             return
         }
         directoryCache.fetchIfNeeded(directory: directory, fetcher: fetcher) { [weak self] loadedDir, _ in
-            guard let self else { return }
+            guard let self, !self.isLivePreviewActive else { return }
             let state = self.tracker.state
             guard !state.isAlternateScreen, !state.isPasswordPrompt, !state.isDismissedForCurrentLine else { return }
             if let activeContext = TerminalPathContext.extract(
@@ -808,6 +922,7 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
     }
 
     public func hidePopover() {
+        clearLivePreviewState()
         lastAnchoredLookupDirectory = nil
         overlayState.hideBatch()
     }

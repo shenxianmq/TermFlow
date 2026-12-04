@@ -144,9 +144,10 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         var stoppingIntentionally: Bool = false
     }
 
-    private struct ProcessMirrorEntry: Sendable {
+    private struct ProcessMirrorEntry: @unchecked Sendable {
         let instanceId: UUID
         let pid: pid_t
+        let process: Process
         var askPassCleanupPath: String?
     }
 
@@ -161,6 +162,7 @@ public actor PortForwardManager: PortForwardServiceProtocol {
 
     private let mirrorLock = NSLock()
     private nonisolated(unsafe) var processMirror: [UUID: ProcessMirrorEntry] = [:]
+    private nonisolated(unsafe) var syncStopEpoch: UInt64 = 0
 
     public init(launchBuilder: any SSHLaunchBuilderProtocol = SSHLaunchBuilder()) {
         self.launchBuilder = launchBuilder
@@ -189,20 +191,22 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         let myGeneration = bumpGeneration(for: rule.id)
         setStatus(.starting, for: rule.id)
 
+        let unbracketedBind = Self.normalizeHostForSocket(rule.bindAddress)
         let probeHost: String = {
-            let trimmed = rule.bindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed == "0.0.0.0" || trimmed == "*" || trimmed == "::" {
+            if unbracketedBind.isEmpty || unbracketedBind == "0.0.0.0" || unbracketedBind == "*" {
                 return "127.0.0.1"
             }
-            return trimmed
+            if unbracketedBind == "::" {
+                return "::1"
+            }
+            return unbracketedBind
         }()
 
         let requiresLocalPortCheck = (rule.direction == .local || rule.direction == .dynamic)
 
         // Pre-spawn local port availability check for -L and -D off the actor's cooperative pool.
         if requiresLocalPortCheck {
-            let bindHost = rule.bindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-            let checkHost = (bindHost.isEmpty || bindHost == "*") ? "127.0.0.1" : bindHost
+            let checkHost = (unbracketedBind.isEmpty || unbracketedBind == "*") ? "127.0.0.1" : unbracketedBind
             let reachable = await Self.isTCPPortReachableAsync(host: probeHost, port: rule.localPort)
             let canBind = reachable ? false : await Self.isLocalPortAvailableToBindAsync(host: checkHost, port: rule.localPort)
 
@@ -303,6 +307,8 @@ public actor PortForwardManager: PortForwardServiceProtocol {
             }
         }
 
+        let spawnEpoch = currentMirrorEpoch()
+
         do {
             try process.run()
         } catch {
@@ -317,6 +323,24 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         try? stderrPipe.fileHandleForWriting.close()
 
         let pid = process.processIdentifier
+        let mirrorRegistered = registerMirrorIfEpochMatches(
+            ruleId: rule.id,
+            entry: ProcessMirrorEntry(
+                instanceId: instanceId,
+                pid: pid,
+                process: process,
+                askPassCleanupPath: spec.askPassCleanupPath
+            ),
+            expectedEpoch: spawnEpoch
+        )
+        guard mirrorRegistered else {
+            await terminateProcessGracefully(process)
+            stderrReadSource.cancel()
+            launchBuilder.cleanup(spec)
+            setStatus(.stopped, for: rule.id)
+            return .stopped
+        }
+
         activeTunnels[rule.id] = ActiveTunnel(
             instanceId: instanceId,
             process: process,
@@ -324,14 +348,6 @@ public actor PortForwardManager: PortForwardServiceProtocol {
             stderrPipe: stderrPipe,
             stderrReadSource: stderrReadSource,
             stderrCollector: stderrCollector
-        )
-        registerMirror(
-            ruleId: rule.id,
-            entry: ProcessMirrorEntry(
-                instanceId: instanceId,
-                pid: pid,
-                askPassCleanupPath: spec.askPassCleanupPath
-            )
         )
 
         let deadline = Date().addingTimeInterval(10.0)
@@ -386,8 +402,8 @@ public actor PortForwardManager: PortForwardServiceProtocol {
 
                     if process.isRunning {
                         // Tunnel is bound and authenticated; immediately scrub ephemeral askpass secret.
-                        launchBuilder.cleanup(spec)
                         clearMirrorAskPass(ruleId: rule.id, instanceId: instanceId)
+                        launchBuilder.cleanup(spec)
 
                         let runningStatus: TunnelStatus = .running(pid: process.processIdentifier)
                         setStatus(runningStatus, for: rule.id)
@@ -407,8 +423,8 @@ public actor PortForwardManager: PortForwardServiceProtocol {
                     }
                 }
             } else if stderrCollector.isRemoteForwardConfirmed && process.isRunning {
-                launchBuilder.cleanup(spec)
                 clearMirrorAskPass(ruleId: rule.id, instanceId: instanceId)
+                launchBuilder.cleanup(spec)
 
                 let runningStatus: TunnelStatus = .running(pid: process.processIdentifier)
                 setStatus(runningStatus, for: rule.id)
@@ -449,11 +465,11 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         await terminateProcessGracefully(tunnel.process)
 
         tunnel.stderrReadSource.cancel()
+        removeMirror(ruleId: ruleId, instanceId: targetInstanceId)
         launchBuilder.cleanup(tunnel.spec)
         if activeTunnels[ruleId]?.instanceId == targetInstanceId {
             activeTunnels.removeValue(forKey: ruleId)
         }
-        removeMirror(ruleId: ruleId, instanceId: targetInstanceId)
         setStatus(.stopped, for: ruleId)
     }
 
@@ -468,6 +484,7 @@ public actor PortForwardManager: PortForwardServiceProtocol {
 
     public nonisolated func stopAllSynchronously() {
         mirrorLock.lock()
+        syncStopEpoch &+= 1
         let entries = Array(processMirror.values)
         processMirror.removeAll()
         mirrorLock.unlock()
@@ -476,20 +493,17 @@ public actor PortForwardManager: PortForwardServiceProtocol {
 
         let ownPGID = getpgrp()
 
-        // 1. Graceful SIGTERM to process group and process
-        for entry in entries where entry.pid > 0 {
-            if entry.pid != ownPGID {
+        // 1. Graceful SIGTERM to process group (when process is group leader) and process
+        for entry in entries where entry.pid > 0 && Self.isProcessAlive(entry) {
+            if entry.pid != ownPGID && Darwin.getpgid(entry.pid) == entry.pid {
                 _ = Darwin.kill(-entry.pid, SIGTERM)
             }
             _ = Darwin.kill(entry.pid, SIGTERM)
         }
 
-        // 2. Short wait <= 300ms for clean exit
+        // 2. Short wait <= 300ms for clean exit (checking process.isRunning & zombie status)
         for _ in 0..<15 {
-            let anyAlive = entries.contains { entry in
-                guard entry.pid > 0 else { return false }
-                return Darwin.kill(entry.pid, 0) == 0 || errno == EPERM
-            }
+            let anyAlive = entries.contains { Self.isProcessAlive($0) }
             if !anyAlive {
                 break
             }
@@ -497,13 +511,11 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         }
 
         // 3. SIGKILL survivors
-        for entry in entries where entry.pid > 0 {
-            if Darwin.kill(entry.pid, 0) == 0 || errno == EPERM {
-                if entry.pid != ownPGID {
-                    _ = Darwin.kill(-entry.pid, SIGKILL)
-                }
-                _ = Darwin.kill(entry.pid, SIGKILL)
+        for entry in entries where entry.pid > 0 && Self.isProcessAlive(entry) {
+            if entry.pid != ownPGID && Darwin.getpgid(entry.pid) == entry.pid {
+                _ = Darwin.kill(-entry.pid, SIGKILL)
             }
+            _ = Darwin.kill(entry.pid, SIGKILL)
         }
 
         // 4. Immediately wipe & remove ephemeral askpass directories
@@ -557,6 +569,7 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         await terminateProcessGracefully(tunnel.process)
 
         tunnel.stderrReadSource.cancel()
+        removeMirror(ruleId: ruleId, instanceId: instanceId)
         launchBuilder.cleanup(tunnel.spec)
         if activeTunnels[ruleId]?.instanceId == instanceId {
             activeTunnels.removeValue(forKey: ruleId)
@@ -564,7 +577,6 @@ public actor PortForwardManager: PortForwardServiceProtocol {
                 setStatus(.stopped, for: ruleId)
             }
         }
-        removeMirror(ruleId: ruleId, instanceId: instanceId)
     }
 
     private func terminateProcessGracefully(_ process: Process) async {
@@ -625,10 +637,24 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         launchBuilder.cleanup(tunnel.spec)
     }
 
-    private func registerMirror(ruleId: UUID, entry: ProcessMirrorEntry) {
+    private func currentMirrorEpoch() -> UInt64 {
         mirrorLock.lock()
+        defer { mirrorLock.unlock() }
+        return syncStopEpoch
+    }
+
+    private func registerMirrorIfEpochMatches(
+        ruleId: UUID,
+        entry: ProcessMirrorEntry,
+        expectedEpoch: UInt64
+    ) -> Bool {
+        mirrorLock.lock()
+        defer { mirrorLock.unlock() }
+        guard syncStopEpoch == expectedEpoch else {
+            return false
+        }
         processMirror[ruleId] = entry
-        mirrorLock.unlock()
+        return true
     }
 
     private func clearMirrorAskPass(ruleId: UUID, instanceId: UUID) {
@@ -648,15 +674,56 @@ public actor PortForwardManager: PortForwardServiceProtocol {
         mirrorLock.unlock()
     }
 
+    private static func isProcessAlive(_ entry: ProcessMirrorEntry) -> Bool {
+        guard entry.pid > 0, entry.process.isRunning, !isZombieProcess(entry.pid) else {
+            return false
+        }
+        return Darwin.kill(entry.pid, 0) == 0 || errno == EPERM
+    }
+
+    private static func isZombieProcess(_ pid: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        let rc = sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0)
+        guard rc == 0, size >= MemoryLayout<kinfo_proc>.stride else {
+            return false
+        }
+        return info.kp_proc.p_stat == CChar(SZOMB)
+    }
+
+    private static func normalizeHostForSocket(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && trimmed.count > 2 {
+            return String(trimmed.dropFirst().dropLast())
+        }
+        return trimmed
+    }
+
+    private static func formatTunnelHost(_ host: String) -> String {
+        if host.contains(":") && !(host.hasPrefix("[") && host.hasSuffix("]")) {
+            return "[\(host)]"
+        }
+        return host
+    }
+
     private func makeTunnelSpec(rule: PortForwardRule, config: SSHResolvedConfig) throws -> SSHLaunchSpec {
         if let concrete = launchBuilder as? SSHLaunchBuilder {
             return try concrete.buildTunnelLaunch(rule: rule, config: config)
         }
         // Fallback adapter for custom SSHLaunchBuilderProtocol implementations.
         let baseSpec = try launchBuilder.buildSSHLaunch(config: config)
-        let bind = rule.bindAddress.isEmpty ? "127.0.0.1" : rule.bindAddress
-        let remoteHost = rule.remoteHost.isEmpty ? "127.0.0.1" : rule.remoteHost
-        var extra: [String] = ["-N", "-o", "ExitOnForwardFailure=yes"]
+        let rawBind = rule.bindAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawRemote = rule.remoteHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bind = Self.formatTunnelHost(rawBind.isEmpty ? "127.0.0.1" : rawBind)
+        let remoteHost = Self.formatTunnelHost(rawRemote.isEmpty ? "127.0.0.1" : rawRemote)
+        var extra: [String] = [
+            "-N",
+            "-v",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=none"
+        ]
         switch rule.direction {
         case .local:
             extra.append(contentsOf: ["-L", "\(bind):\(rule.localPort):\(remoteHost):\(rule.remotePort)"])

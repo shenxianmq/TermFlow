@@ -62,6 +62,13 @@ public final class KeychainSecretStore: SecretStore {
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus == errSecDuplicateItem {
+                let retryStatus = SecItemUpdate(baseQuery as CFDictionary, attributesToUpdate as CFDictionary)
+                if retryStatus == errSecSuccess {
+                    return
+                }
+                throw SecretStoreError.keychainFailure(status: retryStatus)
+            }
             if addStatus != errSecSuccess {
                 throw SecretStoreError.keychainFailure(status: addStatus)
             }
@@ -203,11 +210,20 @@ public final class LocalEncryptedSecretStore: SecretStore, @unchecked Sendable {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
         let stamp = formatter.string(from: Date())
-        let backupName = "secrets.key.corrupt-\(stamp)"
-        let backupURL = directory.appendingPathComponent(backupName, isDirectory: false)
+        let fm = FileManager.default
+        var backupName = "secrets.key.corrupt-\(stamp)"
+        var backupURL = directory.appendingPathComponent(backupName, isDirectory: false)
+        if fm.fileExists(atPath: backupURL.path) {
+            backupName = "secrets.key.corrupt-\(stamp)-\(UUID().uuidString.prefix(8))"
+            backupURL = directory.appendingPathComponent(backupName, isDirectory: false)
+        }
         do {
-            try FileManager.default.copyItem(at: keyURL, to: backupURL)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
+            if let data = try? Data(contentsOf: keyURL) {
+                try writeAtomicSecureFile(data: data, to: backupURL, mode: 0o600)
+            } else {
+                try fm.copyItem(at: keyURL, to: backupURL)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
+            }
             return backupName
         } catch {
             return nil

@@ -248,12 +248,24 @@ public protocol SFTPServiceProtocol: Sendable {
     func listDirectory(config: SSHResolvedConfig, remotePath: String) async throws -> [SFTPEntry]
     func upload(config: SSHResolvedConfig, localURL: URL, remotePath: String, progress: (@Sendable (SFTPTransferProgress) -> Void)?) async throws
     func download(config: SSHResolvedConfig, remotePath: String, localURL: URL, progress: (@Sendable (SFTPTransferProgress) -> Void)?) async throws
+    func downloadDirectory(config: SSHResolvedConfig, remotePath: String, localURL: URL, progress: (@Sendable (SFTPTransferProgress) -> Void)?) async throws
     func makeDirectory(config: SSHResolvedConfig, remotePath: String) async throws
     func rename(config: SSHResolvedConfig, oldPath: String, newPath: String) async throws
     func remove(config: SSHResolvedConfig, remotePath: String, isDirectory: Bool) async throws
     func chmod(config: SSHResolvedConfig, remotePath: String, octalPermissions: String) async throws
     func readTextFile(config: SSHResolvedConfig, remotePath: String, maxBytes: Int) async throws -> String
     func writeTextFile(config: SSHResolvedConfig, remotePath: String, content: String) async throws
+}
+
+public extension SFTPServiceProtocol {
+    func downloadDirectory(
+        config: SSHResolvedConfig,
+        remotePath: String,
+        localURL: URL,
+        progress: (@Sendable (SFTPTransferProgress) -> Void)?
+    ) async throws {
+        try await download(config: config, remotePath: remotePath, localURL: localURL, progress: progress)
+    }
 }
 
 public protocol PortForwardServiceProtocol: Sendable {

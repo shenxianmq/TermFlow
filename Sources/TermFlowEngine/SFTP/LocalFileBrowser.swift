@@ -44,7 +44,12 @@ public struct LocalFileBrowser: Sendable {
             let size = Int64(values?.fileSize ?? (attrs?[.size] as? Int ?? 0))
             let modifiedDate = values?.contentModificationDate ?? (attrs?[.modificationDate] as? Date)
             let posixMode = (attrs?[.posixPermissions] as? Int) ?? (isDirectory ? 0o755 : 0o644)
-            let permissions = formatPermissions(mode: posixMode, isDirectory: isDirectory, isSymlink: isSymlink)
+            let permissions = formatPermissions(
+                mode: posixMode,
+                isDirectory: isDirectory,
+                isSymlink: isSymlink,
+                fileType: attrs?[.type] as? FileAttributeType
+            )
 
             entries.append(
                 SFTPEntry(
@@ -67,8 +72,22 @@ public struct LocalFileBrowser: Sendable {
         }
     }
 
-    private func formatPermissions(mode: Int, isDirectory: Bool, isSymlink: Bool) -> String {
-        let prefix: Character = isSymlink ? "l" : (isDirectory ? "d" : "-")
+    private func formatPermissions(
+        mode: Int,
+        isDirectory: Bool,
+        isSymlink: Bool,
+        fileType: FileAttributeType?
+    ) -> String {
+        let prefix: Character
+        if isSymlink {
+            prefix = "l"
+        } else if isDirectory {
+            prefix = "d"
+        } else if fileType == .typeSocket {
+            prefix = "s"
+        } else {
+            prefix = "-"
+        }
         let bits: [(Int, Character)] = [
             (0o400, "r"), (0o200, "w"), (0o100, "x"),
             (0o040, "r"), (0o020, "w"), (0o010, "x"),

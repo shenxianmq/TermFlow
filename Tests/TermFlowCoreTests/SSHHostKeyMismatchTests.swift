@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import TermFlowCore
 
@@ -112,5 +113,58 @@ final class SSHHostKeyMismatchTests: XCTestCase {
         let hashedAffected = try manager.removeConflictingEntries(for: hashedMismatch)
         XCTAssertEqual(hashedAffected, 1)
         XCTAssertEqual(try manager.loadEntries().map(\.hostPattern), ["192.168.1.10", "router.lan"])
+    }
+
+    func testKnownHostsRemoveConflictingEntriesPrunesHashedEntriesWithoutLineNumber() throws {
+        let tempDir = try makeTempDirectory(name: "knownhosts-hashed-no-linenum")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func makeHashedHost(_ host: String, salt: Data) -> String {
+            let mac = HMAC<Insecure.SHA1>.authenticationCode(for: Data(host.utf8), using: SymmetricKey(data: salt))
+            return "|1|\(salt.base64EncodedString())|\(Data(mac).base64EncodedString())"
+        }
+
+        let targetHashed1 = makeHashedHost("10.10.10.99", salt: Data([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]))
+        let targetHashed2 = makeHashedHost("10.10.10.99", salt: Data([20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]))
+        let otherHashed = makeHashedHost("10.10.10.100", salt: Data([9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9]))
+
+        let knownHostsURL = tempDir.appendingPathComponent("known_hosts")
+        let initial = [
+            "\(targetHashed1) ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITargetKeyOne11111111111111",
+            "\(otherHashed) ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyKeep2222222222222",
+            "\(targetHashed2) ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCTargetKeyTwo2222222222"
+        ].joined(separator: "\n") + "\n"
+        try initial.write(to: knownHostsURL, atomically: true, encoding: .utf8)
+
+        let manager = KnownHostsManager(fileURL: knownHostsURL)
+        let mismatch = SSHHostKeyMismatch(
+            hostIdentifier: "10.10.10.99",
+            keyType: nil,
+            fingerprint: nil,
+            knownHostsPath: knownHostsURL.path,
+            offendingLineNumber: nil
+        )
+        let affected = try manager.removeConflictingEntries(for: mismatch)
+        XCTAssertEqual(affected, 2)
+        XCTAssertEqual(try manager.loadEntries().map(\.hostPattern), [otherHashed])
+    }
+
+    func testSSHHostKeyMismatchFormatHostIdentifierBracketedIPv6AndLatestOffendingLine() throws {
+        XCTAssertEqual(SSHHostKeyMismatch.formatHostIdentifier(hostname: "[2001:db8::1]", port: 2222), "[2001:db8::1]:2222")
+        XCTAssertEqual(SSHHostKeyMismatch.formatHostIdentifier(hostname: "[2001:db8::1]", port: 22), "2001:db8::1")
+        XCTAssertEqual(SSHHostKeyMismatch.formatHostIdentifier(hostname: "2001:db8::1", port: 2222), "[2001:db8::1]:2222")
+
+        let multiAttemptOutput = """
+        Offending ED25519 key in /tmp/kh1:3
+        Host key verification failed.
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+        @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+        @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+        Offending key for IP in /tmp/kh2:19
+        Host key for 10.10.10.2 has changed and you have requested strict checking.
+        """
+        let parsed = try XCTUnwrap(SSHHostKeyMismatchParser.parse(from: multiAttemptOutput))
+        XCTAssertEqual(parsed.knownHostsPath, "/tmp/kh2")
+        XCTAssertEqual(parsed.offendingLineNumber, 19)
     }
 }

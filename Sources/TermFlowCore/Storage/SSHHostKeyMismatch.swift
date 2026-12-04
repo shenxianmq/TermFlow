@@ -40,13 +40,19 @@ public struct SSHHostKeyMismatch: Identifiable, Equatable, Hashable, Sendable {
     public static func formatHostIdentifier(hostname: String, port: Int) -> String {
         let trimmed = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        if port != 22 && port > 0 {
-            if trimmed.hasPrefix("[") && trimmed.contains("]:") {
-                return trimmed
-            }
-            return "[\(trimmed)]:\(port)"
+        let unwrapped: String
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && !trimmed.contains("]:") {
+            unwrapped = String(trimmed.dropFirst().dropLast())
+        } else {
+            unwrapped = trimmed
         }
-        return trimmed
+        if port != 22 && port > 0 {
+            if unwrapped.hasPrefix("[") && unwrapped.contains("]:") {
+                return unwrapped
+            }
+            return "[\(unwrapped)]:\(port)"
+        }
+        return unwrapped
     }
 
     /// Returns a copy with `hostIdentifier` filled from fallback if currently missing.
@@ -139,13 +145,15 @@ public enum SSHHostKeyMismatchParser {
             (#"Offending\s+key(?:\s+for\s+IP)?\s+in\s+([^\r\n]+):(\d+)"#, nil, 1, 2)
         ]
 
+        var bestMatch: (location: Int, entry: OffendingMatch)?
+        let nsText = text as NSString
+        let range = NSRange(location: 0, length: nsText.length)
+
         for spec in patterns {
             guard let regex = try? NSRegularExpression(pattern: spec.pattern, options: [.caseInsensitive]) else {
                 continue
             }
-            let nsText = text as NSString
-            let range = NSRange(location: 0, length: nsText.length)
-            // Use the last match in case multiple attempts occurred in the same output buffer.
+            // Use the match with the greatest location across all patterns so later attempts win.
             let matches = regex.matches(in: text, options: [], range: range)
             guard let match = matches.last else { continue }
 
@@ -161,9 +169,12 @@ public enum SSHHostKeyMismatchParser {
             } else {
                 keyType = nil
             }
-            return OffendingMatch(keyType: keyType, path: pathRaw, lineNumber: lineNum)
+            let entry = OffendingMatch(keyType: keyType, path: pathRaw, lineNumber: lineNum)
+            if bestMatch == nil || match.range.location > bestMatch!.location {
+                bestMatch = (match.range.location, entry)
+            }
         }
-        return nil
+        return bestMatch?.entry
     }
 
     private static func parseAddCorrectKeyPath(in text: String) -> String? {

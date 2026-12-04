@@ -47,6 +47,9 @@ public final class SSHKeyGenerator: SSHKeyGeneratorProtocol, Sendable {
         ])
 
         if let passphrase, !passphrase.isEmpty {
+            if passphrase.contains("\n") || passphrase.contains("\r") || passphrase.contains("\0") {
+                throw TermFlowEngineError.invalidConfiguration("Passphrase cannot contain newline or NUL characters")
+            }
             // Avoid exposing non-empty passphrase in process argv; feed interactively over PTY.
             try await runKeygenWithPassphraseViaPTY(arguments: args, passphrase: passphrase)
         } else {
@@ -67,7 +70,14 @@ public final class SSHKeyGenerator: SSHKeyGeneratorProtocol, Sendable {
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
         try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: targetURL.path + ".pub")
 
-        let inspection = try await inspectPublicKey(at: targetURL.path)
+        let inspection: (publicKey: String, fingerprint: String, keyType: String)
+        do {
+            inspection = try await inspectPublicKey(at: targetURL.path)
+        } catch {
+            try? fm.removeItem(at: targetURL)
+            try? fm.removeItem(atPath: targetURL.path + ".pub")
+            throw error
+        }
         return SSHKeyEntry(
             label: label.isEmpty ? targetURL.lastPathComponent : label,
             privateKeyPath: targetURL.path,
@@ -84,6 +94,7 @@ public final class SSHKeyGenerator: SSHKeyGeneratorProtocol, Sendable {
 
         let publicKey: String
         let targetForFingerprint: String
+        var passphraseProtectedFallback = false
 
         if fm.fileExists(atPath: pubPath) {
             publicKey = try String(contentsOfFile: pubPath, encoding: .utf8)
@@ -94,13 +105,22 @@ public final class SSHKeyGenerator: SSHKeyGeneratorProtocol, Sendable {
                 executablePath: "/usr/bin/ssh-keygen",
                 arguments: ["-y", "-P", "", "-f", expandedPath]
             )
-            guard pubResult.exitCode == 0 else {
-                throw TermFlowEngineError.keyGenerationError(
-                    "Unable to extract public key: \(pubResult.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))"
-                )
+            if pubResult.exitCode == 0 {
+                publicKey = pubResult.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+                targetForFingerprint = expandedPath
+            } else {
+                let errStr = pubResult.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if errStr.localizedCaseInsensitiveContains("passphrase")
+                    || errStr.localizedCaseInsensitiveContains("bad decrypt") {
+                    publicKey = ""
+                    targetForFingerprint = expandedPath
+                    passphraseProtectedFallback = true
+                } else {
+                    throw TermFlowEngineError.keyGenerationError(
+                        "Unable to extract public key: \(errStr)"
+                    )
+                }
             }
-            publicKey = pubResult.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
-            targetForFingerprint = expandedPath
         } else {
             throw TermFlowEngineError.keyGenerationError("Key file not found at \(expandedPath)")
         }
@@ -110,6 +130,11 @@ public final class SSHKeyGenerator: SSHKeyGeneratorProtocol, Sendable {
             arguments: ["-l", "-f", targetForFingerprint]
         )
         guard fpResult.exitCode == 0 else {
+            if passphraseProtectedFallback {
+                throw TermFlowEngineError.keyGenerationError(
+                    "Private key is passphrase-protected and has no companion .pub file"
+                )
+            }
             throw TermFlowEngineError.keyGenerationError(
                 "Unable to inspect key fingerprint: \(fpResult.stderrString.trimmingCharacters(in: .whitespacesAndNewlines))"
             )

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import TermFlowCore
@@ -33,14 +34,24 @@ public final class PersistentSFTPSession: @unchecked Sendable {
     private let stderrLock = NSLock()
     private var recentStderr = Data()
 
-    // Synchronized stdout buffer + waiter for blocking reads on `queue` without spinning.
-    private let stdoutLock = NSLock()
+    // Synchronized stdout buffer + condition variable for blocking reads on `queue` without spinning.
+    private let stdoutCondition = NSCondition()
     private var stdoutBuffer = Data()
     private var stdoutEOF = false
-    private let stdoutSignal = DispatchSemaphore(value: 0)
 
     /// Test-only hook allowing unit tests to supply a direct SFTP launch spec (e.g. `-D /usr/libexec/sftp-server`).
-    internal var customSpecBuilder: ((SSHResolvedConfig) throws -> SSHLaunchSpec)?
+    internal var customSpecBuilder: (@Sendable (SSHResolvedConfig) throws -> SSHLaunchSpec)?
+
+    internal var activeWorkerPIDForTesting: Int32? {
+        if DispatchQueue.getSpecific(key: Self.queueKey) == true {
+            guard let proc = process, proc.isRunning else { return nil }
+            return proc.processIdentifier
+        }
+        return queue.sync {
+            guard let proc = process, proc.isRunning else { return nil }
+            return proc.processIdentifier
+        }
+    }
 
     public init(launchBuilder: any SSHLaunchBuilderProtocol = SSHLaunchBuilder()) {
         self.launchBuilder = launchBuilder
@@ -60,6 +71,7 @@ public final class PersistentSFTPSession: @unchecked Sendable {
         timeout: TimeInterval = 8.0
     ) async throws -> [SFTPEntry] {
         try Task.checkCancellation()
+        let cancelFlag = CancelFlag()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async { [weak self] in
@@ -67,7 +79,7 @@ public final class PersistentSFTPSession: @unchecked Sendable {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
-                    if self.isClosed {
+                    if cancelFlag.isCancelled || self.isClosed {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
@@ -85,8 +97,30 @@ public final class PersistentSFTPSession: @unchecked Sendable {
             }
         } onCancel: {
             // Do not kill a healthy persistent session on routine task cancellation (e.g. fast typing);
-            // the in-flight 1-RTT ls finishes in milliseconds and leaves the worker warm for the next path.
+            // skip queued requests that have not started yet, while leaving any live worker warm.
+            cancelFlag.cancel()
         }
+    }
+
+    private final class CancelFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            lock.unlock()
+        }
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+    }
+
+    private struct BenignRemoteListingError: Error {
+        let underlying: TermFlowEngineError
     }
 
     /// Gracefully resets the running worker (e.g. on reconnect) while keeping the session reusable.
@@ -155,13 +189,13 @@ public final class PersistentSFTPSession: @unchecked Sendable {
                 let entries = parseDirectoryOutput(rawOutput, normalizedBase: normalizedBase)
                 if entries.isEmpty {
                     let errText = readRecentStderr()
-                    if errText.localizedCaseInsensitiveContains("Can't ls:")
-                        || errText.localizedCaseInsensitiveContains("not found")
-                        || errText.localizedCaseInsensitiveContains("Permission denied") {
-                        throw TermFlowEngineError.sftpError(errText)
+                    if Self.isBenignRemoteListingStderr(errText) {
+                        throw BenignRemoteListingError(underlying: .sftpError(errText))
                     }
                 }
                 return entries
+            } catch let benign as BenignRemoteListingError {
+                throw benign.underlying
             } catch {
                 lastError = error
                 teardownProcessLocked()
@@ -173,6 +207,14 @@ public final class PersistentSFTPSession: @unchecked Sendable {
         }
 
         throw lastError ?? TermFlowEngineError.sftpError("Persistent SFTP listing failed")
+    }
+
+    private static func isBenignRemoteListingStderr(_ errText: String) -> Bool {
+        errText.localizedCaseInsensitiveContains("Can't ls:")
+            || errText.localizedCaseInsensitiveContains("not found")
+            || errText.localizedCaseInsensitiveContains("No such file")
+            || errText.localizedCaseInsensitiveContains("Permission denied")
+            || errText.localizedCaseInsensitiveContains("remote readdir")
     }
 
     private func ensureConnectedLocked(config: SSHResolvedConfig, timeout: TimeInterval) throws {
@@ -279,7 +321,20 @@ public final class PersistentSFTPSession: @unchecked Sendable {
         var accumulated = Data()
 
         while true {
-            let (chunk, eof) = drainStdoutBuffer()
+            stdoutCondition.lock()
+            while stdoutBuffer.isEmpty && !stdoutEOF {
+                let remaining = deadline - CFAbsoluteTimeGetCurrent()
+                if remaining <= 0 {
+                    stdoutCondition.unlock()
+                    throw TermFlowEngineError.sftpError("Persistent SFTP request timed out after \(Int(ceil(timeout)))s")
+                }
+                _ = stdoutCondition.wait(until: Date(timeIntervalSinceNow: min(remaining, 0.25)))
+            }
+            let chunk = stdoutBuffer
+            stdoutBuffer.removeAll(keepingCapacity: true)
+            let eof = stdoutEOF
+            stdoutCondition.unlock()
+
             if !chunk.isEmpty {
                 accumulated.append(chunk)
                 if let completionOffset = findPwdCompletionEndOffset(in: accumulated) {
@@ -294,14 +349,6 @@ public final class PersistentSFTPSession: @unchecked Sendable {
                     errText.isEmpty ? "Persistent SFTP worker exited unexpectedly" : errText
                 )
             }
-
-            let remaining = deadline - CFAbsoluteTimeGetCurrent()
-            if remaining <= 0 {
-                throw TermFlowEngineError.sftpError("Persistent SFTP request timed out after \(Int(ceil(timeout)))s")
-            }
-
-            let waitTime = min(remaining, 0.25)
-            _ = stdoutSignal.wait(timeout: .now() + waitTime)
         }
     }
 
@@ -327,8 +374,19 @@ public final class PersistentSFTPSession: @unchecked Sendable {
 
     private func parseDirectoryOutput(_ rawOutput: String, normalizedBase: String) -> [SFTPEntry] {
         // Strip the trailing `sftp> pwd` / `Remote working directory:` lines before parsing.
-        let filteredLines = rawOutput
-            .split(separator: "\n", omittingEmptySubsequences: false)
+        let rawLines = rawOutput.split(separator: "\n", omittingEmptySubsequences: false)
+        let hasDotEntry = rawLines.contains { raw in
+            let clean = raw.hasSuffix("\r") ? raw.dropLast() : raw
+            let trimmed = clean.trimmingCharacters(in: .whitespaces)
+            return trimmed.hasSuffix("/.")
+                || trimmed.hasSuffix("/..")
+                || trimmed.hasSuffix(" .")
+                || trimmed.hasSuffix(" ..")
+                || trimmed.hasSuffix("\t.")
+                || trimmed.hasSuffix("\t..")
+        }
+
+        let filteredLines = rawLines
             .filter { line in
                 let clean = line.hasSuffix("\r") ? line.dropLast() : line
                 if clean.hasPrefix("sftp>") { return false }
@@ -340,10 +398,16 @@ public final class PersistentSFTPSession: @unchecked Sendable {
         let parsed = sftpParser.parseListing(output: filteredLines, basePath: normalizedBase)
 
         // If `ls -lna <path>` was invoked on a regular file (not a directory), OpenSSH prints the file's
-        // own path (containing `/` or matching `normalizedBase` verbatim). Exclude non-child results.
+        // own path (containing `/` or matching `normalizedBase` verbatim without `.`/`..` directory markers).
+        let baseLeaf = (normalizedBase as NSString).lastPathComponent
         return parsed.filter { entry in
             guard !entry.name.isEmpty, entry.name != ".", entry.name != ".." else { return false }
             if entry.name.contains("/") { return false }
+            if !hasDotEntry && normalizedBase != "." && !normalizedBase.isEmpty {
+                if !entry.isDirectory && (entry.name == normalizedBase || entry.name == baseLeaf) {
+                    return false
+                }
+            }
             return true
         }
     }
@@ -393,10 +457,10 @@ public final class PersistentSFTPSession: @unchecked Sendable {
     // MARK: - Thread-Safe Pipe Buffer Helpers
 
     private func resetPipeBuffers() {
-        stdoutLock.lock()
+        stdoutCondition.lock()
         stdoutBuffer.removeAll(keepingCapacity: true)
         stdoutEOF = false
-        stdoutLock.unlock()
+        stdoutCondition.unlock()
 
         stderrLock.lock()
         recentStderr.removeAll(keepingCapacity: true)
@@ -404,32 +468,23 @@ public final class PersistentSFTPSession: @unchecked Sendable {
     }
 
     private func clearStdoutBuffer() {
-        stdoutLock.lock()
+        stdoutCondition.lock()
         stdoutBuffer.removeAll(keepingCapacity: true)
-        stdoutLock.unlock()
+        stdoutCondition.unlock()
     }
 
     private func appendStdout(_ data: Data) {
-        stdoutLock.lock()
+        stdoutCondition.lock()
         stdoutBuffer.append(data)
-        stdoutLock.unlock()
-        stdoutSignal.signal()
+        stdoutCondition.signal()
+        stdoutCondition.unlock()
     }
 
     private func markStdoutEOF() {
-        stdoutLock.lock()
+        stdoutCondition.lock()
         stdoutEOF = true
-        stdoutLock.unlock()
-        stdoutSignal.signal()
-    }
-
-    private func drainStdoutBuffer() -> (Data, Bool) {
-        stdoutLock.lock()
-        let chunk = stdoutBuffer
-        stdoutBuffer.removeAll(keepingCapacity: true)
-        let eof = stdoutEOF
-        stdoutLock.unlock()
-        return (chunk, eof)
+        stdoutCondition.broadcast()
+        stdoutCondition.unlock()
     }
 
     private func clearRecentStderr() {
@@ -462,6 +517,9 @@ public final class PersistentSFTPSession: @unchecked Sendable {
             return try concrete.buildSFTPLaunch(config: config, batchFilePath: "-")
         }
         let sshSpec = try launchBuilder.buildSSHLaunch(config: config)
+        if sshSpec.executablePath != "/usr/bin/ssh" {
+            return sshSpec
+        }
         var sftpArgs: [String] = ["-b", "-"]
         var idx = 0
         while idx < sshSpec.arguments.count {
@@ -484,7 +542,44 @@ public final class PersistentSFTPSession: @unchecked Sendable {
     }
 
     private func configFingerprint(_ config: SSHResolvedConfig) -> String {
-        let jumpPart = config.jump.map { "\($0.host.username)@\($0.host.hostname):\($0.host.port):\($0.privateKeyPath ?? "")" } ?? ""
-        return "\(config.host.id.uuidString)|\(config.host.username)@\(config.host.hostname):\(config.host.port)|\(config.host.authMethod.rawValue)|\(config.privateKeyPath ?? "")|\(jumpPart)"
+        let id = config.endpointIdentity
+        let effectiveJump = config.jump ?? config.jumpHost.map { SSHJumpConfig(host: $0) }
+        var hasher = SHA256()
+        func feed(_ value: String) {
+            let bytes = Array(value.utf8)
+            var len = UInt64(bytes.count).littleEndian
+            withUnsafeBytes(of: &len) { hasher.update(bufferPointer: $0) }
+            hasher.update(data: bytes)
+        }
+
+        feed(id.hostId.uuidString)
+        feed(id.hostname)
+        feed(id.port.map(String.init) ?? "")
+        feed(id.username)
+        feed(id.authMethod.rawValue)
+        feed(id.privateKeyPath)
+        feed(id.compression ? "1" : "0")
+        feed(String(id.keepAliveSeconds))
+        feed(config.password ?? "")
+        feed(config.passphrase ?? "")
+
+        feed(id.jumpHostId?.uuidString ?? "")
+        feed(id.jumpHostname)
+        feed(id.jumpPort.map(String.init) ?? "")
+        feed(id.jumpUsername)
+        feed(id.jumpAuthMethod?.rawValue ?? "")
+        feed(id.jumpPrivateKeyPath)
+        feed(id.jumpCompression.map { $0 ? "1" : "0" } ?? "")
+        feed(effectiveJump.map { String($0.host.keepAliveSeconds) } ?? "")
+        feed(effectiveJump?.password ?? "")
+        feed(effectiveJump?.passphrase ?? "")
+
+        for key in id.extraSSHOptions.keys.sorted() {
+            feed(key)
+            feed(id.extraSSHOptions[key] ?? "")
+        }
+
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }

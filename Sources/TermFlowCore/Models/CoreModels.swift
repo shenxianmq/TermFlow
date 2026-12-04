@@ -167,7 +167,7 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
     public var createdAt: Date
     public var updatedAt: Date
 
-    public static func normalizeCategory(_ raw: String, fallback: String = "通用") -> String {
+    public static func normalizeCategory(_ raw: String, fallback: String = "未分组") -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? fallback : trimmed
     }
@@ -394,7 +394,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         inlineSnippetsEnabled: Bool = true,
         inlineSnippetMinChars: Int = 2,
         inlineSnippetMaxResults: Int = 8,
-        snippetEnterBehavior: SnippetEnterBehavior = .insertAndRun,
+        snippetEnterBehavior: SnippetEnterBehavior = .insertOnly,
         defaultShell: String = "/bin/zsh",
         showHostAddress: Bool = false,
         showLocalTerminalCard: Bool = true,
@@ -437,7 +437,7 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.inlineSnippetsEnabled = try container.decodeIfPresent(Bool.self, forKey: .inlineSnippetsEnabled) ?? true
         self.inlineSnippetMinChars = try container.decodeIfPresent(Int.self, forKey: .inlineSnippetMinChars) ?? 2
         self.inlineSnippetMaxResults = try container.decodeIfPresent(Int.self, forKey: .inlineSnippetMaxResults) ?? 8
-        self.snippetEnterBehavior = try container.decodeIfPresent(SnippetEnterBehavior.self, forKey: .snippetEnterBehavior) ?? .insertAndRun
+        self.snippetEnterBehavior = try container.decodeIfPresent(SnippetEnterBehavior.self, forKey: .snippetEnterBehavior) ?? .insertOnly
         self.defaultShell = try container.decodeIfPresent(String.self, forKey: .defaultShell) ?? "/bin/zsh"
         self.showHostAddress = try container.decodeIfPresent(Bool.self, forKey: .showHostAddress) ?? false
         self.showLocalTerminalCard = try container.decodeIfPresent(Bool.self, forKey: .showLocalTerminalCard) ?? true

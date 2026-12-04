@@ -8,6 +8,12 @@ public struct SFTPWorkspaceView: View {
     @ObservedObject public var controller: SFTPController
     public let palette: AppChromePalette
 
+    @State private var isLocalDropTargeted: Bool = false
+    @State private var isRemotePaneDropTargeted: Bool = false
+    @State private var isRemoteParentDropTargeted: Bool = false
+
+    private nonisolated static let remoteDragPrefix = "termflow-sftp-remote:"
+
     public init(workspace: AppWorkspaceViewModel, palette: AppChromePalette) {
         self.workspace = workspace
         self.controller = workspace.sftpController
@@ -101,6 +107,11 @@ public struct SFTPWorkspaceView: View {
         }
         .sheet(item: $controller.renameTarget) { entry in
             renameSheet(entry)
+                .interactiveDismissDisabled(controller.isModalSubmitting)
+                .dismissSheetOnOutsideClick(isDisabled: controller.isModalSubmitting)
+        }
+        .sheet(item: $controller.moveTarget) { entry in
+            moveSheet(entry)
                 .interactiveDismissDisabled(controller.isModalSubmitting)
                 .dismissSheetOnOutsideClick(isDisabled: controller.isModalSubmitting)
         }
@@ -420,6 +431,7 @@ public struct SFTPWorkspaceView: View {
                         SFTPLocalEntryRow(
                             item: item,
                             isSelected: controller.selectedLocalId == item.id,
+                            canUpload: controller.isRemoteConnected && !controller.isWriteLocked,
                             palette: palette,
                             onSingleClick: {
                                 controller.selectedLocalId = item.id
@@ -431,6 +443,12 @@ public struct SFTPWorkspaceView: View {
                                     controller.selectedLocalId = item.id
                                     controller.uploadSelectedLocal()
                                 }
+                            },
+                            onOpenFolder: {
+                                controller.navigateLocal(to: item.url)
+                            },
+                            onUpload: {
+                                controller.uploadLocalItem(item)
                             }
                         )
                     }
@@ -439,6 +457,31 @@ public struct SFTPWorkspaceView: View {
             }
         }
         .background(palette.canvasBg)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isLocalDropTargeted ? 0.75 : 0), lineWidth: 2)
+                .padding(4)
+                .allowsHitTesting(false)
+        )
+        .onDrop(of: [.text], isTargeted: $isLocalDropTargeted) { providers in
+            guard controller.isRemoteConnected, !controller.isWriteLocked else { return false }
+            let ctrl = controller
+            var accepted = false
+            for provider in providers where provider.canLoadObject(ofClass: NSString.self) {
+                accepted = true
+                _ = provider.loadObject(ofClass: NSString.self) { raw, _ in
+                    guard let payload = raw as? String,
+                          payload.hasPrefix(Self.remoteDragPrefix) else { return }
+                    let remotePath = String(payload.dropFirst(Self.remoteDragPrefix.count))
+                    Task { @MainActor in
+                        if let entry = ctrl.remoteEntry(withFullPath: remotePath) {
+                            ctrl.enqueueDownload(entry)
+                        }
+                    }
+                }
+            }
+            return accepted
+        }
     }
 
     // MARK: - Remote Pane (Right)
@@ -465,13 +508,40 @@ public struct SFTPWorkspaceView: View {
                     iconSize: 11,
                     cornerRadius: 7,
                     palette: palette,
-                    help: "返回上一级目录"
+                    help: "返回上一级目录（支持拖入文件/文件夹移至上一级）"
                 ) {
                     let parent = SFTPController.parentRemotePath(of: controller.remotePath)
                     controller.connectAndLoadRemote(path: parent)
                 }
                 .disabled(!controller.isRemoteConnected || controller.isWriteLocked)
                 .opacity(!controller.isRemoteConnected || controller.isWriteLocked ? 0.4 : 1)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(palette.accent.opacity(isRemoteParentDropTargeted ? 0.9 : 0), lineWidth: 1.5)
+                        .allowsHitTesting(false)
+                )
+                .onDrop(of: [.text], isTargeted: $isRemoteParentDropTargeted) { providers in
+                    guard controller.isRemoteConnected, !controller.isWriteLocked else { return false }
+                    let targetParent = controller.remotePath == "."
+                        ? ".."
+                        : SFTPController.parentRemotePath(of: controller.remotePath)
+                    let ctrl = controller
+                    var accepted = false
+                    for provider in providers where provider.canLoadObject(ofClass: NSString.self) {
+                        accepted = true
+                        _ = provider.loadObject(ofClass: NSString.self) { raw, _ in
+                            guard let payload = raw as? String,
+                                  payload.hasPrefix(Self.remoteDragPrefix) else { return }
+                            let sourcePath = String(payload.dropFirst(Self.remoteDragPrefix.count))
+                            Task { @MainActor in
+                                if let entry = ctrl.remoteEntry(withFullPath: sourcePath) {
+                                    ctrl.moveRemoteEntry(entry, toDirectory: targetParent)
+                                }
+                            }
+                        }
+                    }
+                    return accepted
+                }
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(controller.remotePath)
@@ -516,7 +586,7 @@ public struct SFTPWorkspaceView: View {
                         Text(controller.selectedHost.map { "准备连接至 \($0.label)" } ?? "请在上方选择远程主机")
                             .font(.system(size: 14.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                        Text("连接后支持拖拽上传、双击编辑远程文本及右键管理权限")
+                        Text("连接后支持拖拽上传下载文件与文件夹、拖拽或右键移动及管理权限")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -545,6 +615,7 @@ public struct SFTPWorkspaceView: View {
                                 isSelected: controller.selectedRemoteId == item.id,
                                 isWriteLocked: controller.isWriteLocked,
                                 palette: palette,
+                                remoteDragPrefix: Self.remoteDragPrefix,
                                 onSingleClick: {
                                     controller.selectedRemoteId = item.id
                                 },
@@ -563,6 +634,16 @@ public struct SFTPWorkspaceView: View {
                                     controller.downloadSelectedRemote()
                                 },
                                 onOpenFolder: { controller.connectAndLoadRemote(path: item.entry.fullPath) },
+                                onMove: { controller.presentMove(for: item.entry) },
+                                onDropRemoteMove: { sourcePath in
+                                    if let sourceEntry = controller.remoteEntry(withFullPath: sourcePath) {
+                                        controller.moveRemoteEntry(sourceEntry, toDirectory: item.entry.fullPath)
+                                    }
+                                },
+                                onDropLocalUpload: { localURL in
+                                    guard let dropIdentity = controller.activeListingIdentity else { return }
+                                    controller.enqueueUploads([localURL], expectedIdentity: dropIdentity, targetRemoteDir: item.entry.fullPath)
+                                },
                                 onRename: { controller.presentRename(for: item.entry) },
                                 onChmod: { controller.presentChmod(for: item.entry) },
                                 onDelete: { controller.deleteConfirmTarget = item.entry }
@@ -574,7 +655,13 @@ public struct SFTPWorkspaceView: View {
             }
         }
         .background(palette.canvasBg)
-        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isRemotePaneDropTargeted ? 0.75 : 0), lineWidth: 2)
+                .padding(4)
+                .allowsHitTesting(false)
+        )
+        .onDrop(of: [.fileURL], isTargeted: $isRemotePaneDropTargeted) { providers in
             guard controller.isRemoteConnected,
                   !controller.isWriteLocked,
                   let dropIdentity = controller.activeListingIdentity else { return false }
@@ -759,6 +846,127 @@ public struct SFTPWorkspaceView: View {
         .preferredColorScheme(palette.isDark ? .dark : .light)
     }
 
+    private func moveSheet(_ entry: SFTPEntry) -> some View {
+        let isSubmitDisabled = controller.isModalSubmitting
+            || controller.moveDestinationDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let siblingFolders = controller.remoteEntries
+            .map(\.entry)
+            .filter { $0.isDirectory && $0.fullPath != entry.fullPath }
+            .prefix(8)
+        let parentTarget = controller.remotePath == "."
+            ? ".."
+            : SFTPController.parentRemotePath(of: controller.remotePath)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("移动 \(entry.name)")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                TermFlowIconButton(icon: "xmark", size: 26, iconSize: 11, palette: palette) {
+                    controller.moveTarget = nil
+                    controller.modalErrorText = nil
+                }
+                .disabled(controller.isModalSubmitting)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .background(palette.chromeBar)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 12) {
+                TermFlowSectionCard(palette: palette) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("目标目录路径（支持绝对或相对路径）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
+                        TermFlowTextField(
+                            "例如 /var/www 或 ../archive",
+                            text: $controller.moveDestinationDirectory,
+                            palette: palette,
+                            isMonospaced: true,
+                            onSubmit: {
+                                if !isSubmitDisabled {
+                                    controller.submitMove()
+                                }
+                            }
+                        )
+                        .disabled(controller.isModalSubmitting)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                if parentTarget != controller.remotePath {
+                                    TermFlowPillButton(
+                                        title: "上一级 (\(parentTarget))",
+                                        icon: "arrow.up.to.line",
+                                        isActive: controller.moveDestinationDirectory == parentTarget,
+                                        palette: palette
+                                    ) {
+                                        controller.moveDestinationDirectory = parentTarget
+                                        controller.modalErrorText = nil
+                                    }
+                                    .disabled(controller.isModalSubmitting)
+                                }
+                                ForEach(Array(siblingFolders), id: \.id) { folder in
+                                    TermFlowPillButton(
+                                        title: folder.name,
+                                        icon: "folder",
+                                        isActive: controller.moveDestinationDirectory == folder.fullPath,
+                                        palette: palette
+                                    ) {
+                                        controller.moveDestinationDirectory = folder.fullPath
+                                        controller.modalErrorText = nil
+                                    }
+                                    .disabled(controller.isModalSubmitting)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                if let modalError = controller.modalErrorText {
+                    Text(modalError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(18)
+
+            Rectangle().fill(palette.border).frame(height: 1)
+
+            HStack(spacing: 10) {
+                Spacer()
+                TermFlowSecondaryButton(
+                    "取消",
+                    palette: palette,
+                    isDisabled: controller.isModalSubmitting
+                ) {
+                    controller.moveTarget = nil
+                    controller.modalErrorText = nil
+                }
+                TermFlowPrimaryButton(
+                    controller.isModalSubmitting ? "移动中…" : "移动",
+                    palette: palette,
+                    isDisabled: isSubmitDisabled
+                ) {
+                    controller.submitMove()
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .background(palette.chromeBar)
+        }
+        .frame(width: 440)
+        .background(palette.canvasBg)
+        .tint(palette.accent)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
     private func chmodSheet(_ entry: SFTPEntry) -> some View {
         let isSubmitDisabled = controller.isModalSubmitting
             || controller.chmodOctal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -934,9 +1142,12 @@ public struct SFTPWorkspaceView: View {
 private struct SFTPLocalEntryRow: View {
     let item: SFTPLocalFileItem
     let isSelected: Bool
+    let canUpload: Bool
     let palette: AppChromePalette
     let onSingleClick: () -> Void
     let onDoubleClick: () -> Void
+    let onOpenFolder: () -> Void
+    let onUpload: () -> Void
 
     @State private var isHovered: Bool = false
 
@@ -979,6 +1190,19 @@ private struct SFTPLocalEntryRow: View {
         )
         .onHover { isHovered = $0 }
         .onInstantClick(single: onSingleClick, double: onDoubleClick)
+        .onDrag {
+            NSItemProvider(object: item.url as NSURL)
+        }
+        .contextMenu {
+            if item.isDirectory {
+                Button("打开文件夹", action: onOpenFolder)
+                Button("上传文件夹到远程", action: onUpload)
+                    .disabled(!canUpload)
+            } else {
+                Button("上传到远程", action: onUpload)
+                    .disabled(!canUpload)
+            }
+        }
     }
 }
 
@@ -987,18 +1211,24 @@ private struct SFTPRemoteEntryRow: View {
     let isSelected: Bool
     let isWriteLocked: Bool
     let palette: AppChromePalette
+    let remoteDragPrefix: String
     let onSingleClick: () -> Void
     let onDoubleClick: () -> Void
     let onEdit: () -> Void
     let onDownload: () -> Void
     let onOpenFolder: () -> Void
+    let onMove: () -> Void
+    let onDropRemoteMove: (String) -> Void
+    let onDropLocalUpload: (URL) -> Void
     let onRename: () -> Void
     let onChmod: () -> Void
     let onDelete: () -> Void
 
     @State private var isHovered: Bool = false
+    @State private var isDropTargeted: Bool = false
 
     private var rowBackground: Color {
+        if isDropTargeted { return palette.accent.opacity(palette.isDark ? 0.24 : 0.14) }
         if isSelected { return palette.accentSoft }
         if isHovered { return palette.surfaceHover.opacity(0.65) }
         return Color.clear
@@ -1006,7 +1236,7 @@ private struct SFTPRemoteEntryRow: View {
 
     var body: some View {
         let entry = item.entry
-        HStack(spacing: 10) {
+        let baseRow = HStack(spacing: 10) {
             Image(systemName: entry.isDirectory ? "folder.fill" : "doc.text")
                 .font(.system(size: 13))
                 .foregroundStyle(
@@ -1043,8 +1273,16 @@ private struct SFTPRemoteEntryRow: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(rowBackground)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(palette.accent.opacity(isDropTargeted ? 0.85 : 0), lineWidth: 1.5)
+                .allowsHitTesting(false)
+        )
         .onHover { isHovered = $0 }
         .onInstantClick(single: onSingleClick, double: onDoubleClick)
+        .onDrag {
+            NSItemProvider(object: (remoteDragPrefix + entry.fullPath) as NSString)
+        }
         .contextMenu {
             if !entry.isDirectory {
                 Button("编辑", action: onEdit)
@@ -1054,8 +1292,12 @@ private struct SFTPRemoteEntryRow: View {
             } else {
                 Button("打开文件夹", action: onOpenFolder)
                     .disabled(isWriteLocked)
+                Button("下载文件夹到本地", action: onDownload)
+                    .disabled(isWriteLocked)
             }
             Divider()
+            Button("移动到…", action: onMove)
+                .disabled(isWriteLocked)
             Button("重命名…", action: onRename)
                 .disabled(isWriteLocked)
             Button("权限 (chmod)…", action: onChmod)
@@ -1063,6 +1305,38 @@ private struct SFTPRemoteEntryRow: View {
             Divider()
             Button("删除…", role: .destructive, action: onDelete)
                 .disabled(isWriteLocked)
+        }
+
+        if entry.isDirectory {
+            baseRow.onDrop(of: [.text, .fileURL], isTargeted: $isDropTargeted) { providers in
+                guard !isWriteLocked else { return false }
+                var accepted = false
+                for provider in providers {
+                    if provider.canLoadObject(ofClass: URL.self) {
+                        accepted = true
+                        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                            guard let url else { return }
+                            Task { @MainActor in
+                                onDropLocalUpload(url)
+                            }
+                        }
+                    } else if provider.canLoadObject(ofClass: NSString.self) {
+                        accepted = true
+                        _ = provider.loadObject(ofClass: NSString.self) { raw, _ in
+                            guard let payload = raw as? String,
+                                  payload.hasPrefix(remoteDragPrefix) else { return }
+                            let sourcePath = String(payload.dropFirst(remoteDragPrefix.count))
+                            guard sourcePath != entry.fullPath else { return }
+                            Task { @MainActor in
+                                onDropRemoteMove(sourcePath)
+                            }
+                        }
+                    }
+                }
+                return accepted
+            }
+        } else {
+            baseRow
         }
     }
 }

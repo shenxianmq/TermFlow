@@ -50,8 +50,28 @@ public final class VaultStore: ObservableObject {
     public let secrets: any SecretStore
     public let commandHistory: CommandHistoryStore
 
+    private final class PersistTrackingBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastPersistedSnapshot: VaultSnapshot?
+
+        func recordPersisted(_ snapshot: VaultSnapshot) {
+            lock.lock()
+            lastPersistedSnapshot = snapshot
+            lock.unlock()
+        }
+
+        func takeLastPersistedSnapshot() -> VaultSnapshot? {
+            lock.lock()
+            let snapshot = lastPersistedSnapshot
+            lastPersistedSnapshot = nil
+            lock.unlock()
+            return snapshot
+        }
+    }
+
     private let vaultFileURL: URL
     private let ioQueue = DispatchQueue(label: "com.termflow.core.vault.io", qos: .utility)
+    private let persistBox = PersistTrackingBox()
     private var pendingSaveTask: Task<Void, Never>?
     private var hasPendingSave = false
     private var pendingOrphanSecretIds = Set<String>()
@@ -130,10 +150,12 @@ public final class VaultStore: ObservableObject {
         let snapshot = makeSnapshot()
         let dir = dataDirectory
         let fileURL = vaultFileURL
+        let trackingBox = persistBox
         var writeError: Error?
         ioQueue.sync {
             do {
                 try Self.persistSnapshot(snapshot, to: fileURL, in: dir, pretty: false)
+                trackingBox.recordPersisted(snapshot)
             } catch {
                 writeError = error
             }
@@ -142,6 +164,7 @@ public final class VaultStore: ObservableObject {
             lastSaveError = writeError.localizedDescription
             throw writeError
         }
+        _ = persistBox.takeLastPersistedSnapshot()
         cleanupPendingOrphanSecrets(forPersistedSnapshot: snapshot)
     }
 
@@ -180,10 +203,12 @@ public final class VaultStore: ObservableObject {
             let snapshot = makeSnapshot()
             let dir = dataDirectory
             let fileURL = vaultFileURL
+            let trackingBox = persistBox
             var writeError: Error?
             ioQueue.sync {
                 do {
                     try Self.persistSnapshot(snapshot, to: fileURL, in: dir, pretty: false)
+                    trackingBox.recordPersisted(snapshot)
                 } catch {
                     writeError = error
                 }
@@ -191,16 +216,23 @@ public final class VaultStore: ObservableObject {
             if let writeError {
                 lastSaveError = writeError.localizedDescription
             } else {
+                _ = persistBox.takeLastPersistedSnapshot()
                 cleanupPendingOrphanSecrets(forPersistedSnapshot: snapshot)
             }
         } else {
-            // Drain any in-flight background write before returning.
+            // Drain any in-flight background write and run any pending orphan secret cleanup
+            // that was scheduled for that write before returning synchronously.
             ioQueue.sync {}
+            if !pendingOrphanSecretIds.isEmpty,
+               let persisted = persistBox.takeLastPersistedSnapshot() {
+                cleanupPendingOrphanSecrets(forPersistedSnapshot: persisted)
+            }
         }
     }
 
     public func acknowledgeCorruptVaultAndReset() {
         cancelPendingSave()
+        _ = persistBox.takeLastPersistedSnapshot()
         pendingOrphanSecretIds.removeAll()
         lastSecretCleanupError = nil
         isCorruptVaultLocked = false
@@ -305,6 +337,22 @@ public final class VaultStore: ObservableObject {
             }
         }
 
+        // Pass 1b: Break multi-node jumpHostId cycles cleanly.
+        let hostIndexByIdForCycles = Dictionary(uniqueKeysWithValues: candidateHosts.enumerated().map { ($0.element.id, $0.offset) })
+        for startIdx in candidateHosts.indices {
+            var visiting = Set<UUID>()
+            var currentIdx: Int? = startIdx
+            while let idx = currentIdx, let jumpId = candidateHosts[idx].jumpHostId {
+                visiting.insert(candidateHosts[idx].id)
+                if visiting.contains(jumpId) {
+                    candidateHosts[idx].jumpHostId = nil
+                    report.repairedReferencesCount += 1
+                    break
+                }
+                currentIdx = hostIndexByIdForCycles[jumpId]
+            }
+        }
+
         // Pass 2: Prevent old backup restore from binding a live secret to a different host/jump endpoint.
         let candidateHostsById = Dictionary(uniqueKeysWithValues: candidateHosts.map { ($0.id, $0) })
         for idx in candidateHosts.indices {
@@ -349,7 +397,11 @@ public final class VaultStore: ObservableObject {
                     report.missingSecretsCount += 1
                 }
             }
-            if normalizedCandidatePath.isEmpty || !fm.fileExists(atPath: normalizedCandidatePath) {
+            var isDirectory: ObjCBool = false
+            let keyFileExists = !normalizedCandidatePath.isEmpty
+                && fm.fileExists(atPath: normalizedCandidatePath, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
+            if !keyFileExists {
                 report.missingKeyFilesCount += 1
             }
         }
@@ -371,10 +423,12 @@ public final class VaultStore: ObservableObject {
 
         let dir = dataDirectory
         let fileURL = vaultFileURL
+        let trackingBox = persistBox
         var writeError: Error?
         ioQueue.sync {
             do {
                 try Self.persistSnapshot(candidateSnapshot, to: fileURL, in: dir, pretty: false)
+                trackingBox.recordPersisted(candidateSnapshot)
             } catch {
                 writeError = error
             }
@@ -383,6 +437,7 @@ public final class VaultStore: ObservableObject {
             lastSaveError = writeError.localizedDescription
             throw writeError
         }
+        _ = persistBox.takeLastPersistedSnapshot()
 
         cancelPendingSave()
         isCorruptVaultLocked = false
@@ -549,6 +604,11 @@ public final class VaultStore: ObservableObject {
 
         if !newHosts.isEmpty {
             let now = Date()
+            let usesManualOrder = hosts.contains(where: { $0.sortOrder != nil }) || settings.localTerminalSortOrder != nil
+            var nextSortOrder = max(
+                hosts.compactMap(\.sortOrder).max() ?? -1,
+                settings.localTerminalSortOrder ?? -1
+            ) + 1
             var hostIndexById: [UUID: Int] = Dictionary(
                 uniqueKeysWithValues: hosts.enumerated().map { ($0.element.id, $0.offset) }
             )
@@ -561,6 +621,10 @@ public final class VaultStore: ObservableObject {
                 if let idx = hostIndexById[updated.id] {
                     hosts[idx] = updated
                 } else {
+                    if updated.sortOrder == nil && usesManualOrder {
+                        updated.sortOrder = nextSortOrder
+                        nextSortOrder += 1
+                    }
                     hostIndexById[updated.id] = hosts.count
                     hosts.append(updated)
                 }
@@ -633,16 +697,22 @@ public final class VaultStore: ObservableObject {
         let matchingIds = Set(hosts.lazy.map(\.id)).intersection(ids)
         guard !matchingIds.isEmpty else { return }
 
+        let now = Date()
         let previousSecretIds = Self.collectReferencedSecretIds(hosts: hosts, keys: keys)
         hosts.removeAll { matchingIds.contains($0.id) }
         for idx in hosts.indices {
             if let jumpHostId = hosts[idx].jumpHostId, matchingIds.contains(jumpHostId) {
                 hosts[idx].jumpHostId = nil
+                hosts[idx].updatedAt = now
             }
         }
         portForwards.removeAll { matchingIds.contains($0.hostId) }
         for idx in snippets.indices {
+            let before = snippets[idx].scope
             snippets[idx].scope.pruneDeletedHosts(matchingIds)
+            if snippets[idx].scope != before {
+                snippets[idx].updatedAt = now
+            }
         }
         let survivingSecretIds = Self.collectReferencedSecretIds(hosts: hosts, keys: keys)
         pendingOrphanSecretIds.formUnion(previousSecretIds.subtracting(survivingSecretIds))
@@ -686,18 +756,25 @@ public final class VaultStore: ObservableObject {
     }
 
     public func deleteGroup(id: UUID) {
+        let now = Date()
         groups.removeAll { $0.id == id }
         for idx in hosts.indices where hosts[idx].groupId == id {
             hosts[idx].groupId = nil
+            hosts[idx].updatedAt = now
         }
         for idx in snippets.indices {
+            let before = snippets[idx].scope
             snippets[idx].scope.pruneDeletedGroup(id)
+            if snippets[idx].scope != before {
+                snippets[idx].updatedAt = now
+            }
         }
         scheduleSave()
     }
 
     public func upsertSnippet(_ snippet: Snippet) {
         var updated = snippet
+        updated.category = Snippet.normalizeCategory(updated.category)
         updated.subCategory = Snippet.normalizeSubCategory(updated.subCategory)
         updated.updatedAt = Date()
         if let idx = snippets.firstIndex(where: { $0.id == updated.id }) {
@@ -743,8 +820,7 @@ public final class VaultStore: ObservableObject {
     public func renameSnippetSubCategory(inCategory category: String, from oldName: String, to newName: String) {
         let targetCategory = Snippet.normalizeCategory(category, fallback: "未分组")
         guard let sourceSub = Snippet.normalizeSubCategory(oldName) else { return }
-        let targetSub = Snippet.normalizeSubCategory(newName)
-        guard sourceSub != targetSub else { return }
+        guard let targetSub = Snippet.normalizeSubCategory(newName), sourceSub != targetSub else { return }
 
         let now = Date()
         var didChange = false
@@ -1009,11 +1085,14 @@ public final class VaultStore: ObservableObject {
         let snapshot = makeSnapshot()
         let dir = dataDirectory
         let fileURL = vaultFileURL
+        let trackingBox = persistBox
 
         ioQueue.async { [weak self] in
             do {
                 try Self.persistSnapshot(snapshot, to: fileURL, in: dir, pretty: false)
+                trackingBox.recordPersisted(snapshot)
                 Task { @MainActor [weak self] in
+                    _ = trackingBox.takeLastPersistedSnapshot()
                     self?.cleanupPendingOrphanSecrets(forPersistedSnapshot: snapshot)
                 }
             } catch {

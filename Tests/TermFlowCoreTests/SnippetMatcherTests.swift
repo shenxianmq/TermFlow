@@ -154,4 +154,28 @@ final class SnippetMatcherTests: XCTestCase {
         let strictCJK = matcher.match(query: "部署", in: cjkSnippets, limit: 8, allowFuzzySubsequence: false)
         XCTAssertEqual(strictCJK.map(\.snippet.label), ["部署生产环境"])
     }
+
+    func testExpandVariablesCollectsRepeatedDefaultsAndPreservesExplicitEmptyValue() {
+        let repeatedDefaultCmd = "cp {{file}} {{file:a.txt}}"
+        XCTAssertEqual(
+            SnippetMatcher.expandVariables(in: repeatedDefaultCmd, values: [:]),
+            "cp a.txt a.txt"
+        )
+
+        let explicitEmptyCmd = "journalctl -u {{svc}} -n {{lines:200}}"
+        XCTAssertEqual(
+            SnippetMatcher.expandVariables(in: explicitEmptyCmd, values: ["svc": "nginx", "lines": ""]),
+            "journalctl -u nginx -n "
+        )
+
+        let conflictingDefaults = "{{a}} {{a:1}} {{a:2}}"
+        XCTAssertEqual(
+            SnippetMatcher.expandVariables(in: conflictingDefaults, values: [:]),
+            "1 1 1"
+        )
+        XCTAssertEqual(
+            SnippetMatcher.expandVariables(in: conflictingDefaults, values: ["a": "override"]),
+            "override override override"
+        )
+    }
 }

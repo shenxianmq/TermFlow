@@ -3,14 +3,59 @@ import Dispatch
 import Foundation
 
 public final class PTYSessionController: @unchecked Sendable {
+    private final class ManagedFD: @unchecked Sendable {
+        let fd: Int32
+        private let lock = NSLock()
+        private var refCount: Int
+        private var closed = false
+
+        init(fd: Int32, initialRefCount: Int = 1) {
+            self.fd = fd
+            self.refCount = initialRefCount
+        }
+
+        func retain() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !closed, refCount > 0 else { return false }
+            refCount += 1
+            return true
+        }
+
+        func release() {
+            var shouldClose = false
+            lock.lock()
+            if !closed && refCount > 0 {
+                refCount -= 1
+                if refCount == 0 {
+                    closed = true
+                    shouldClose = true
+                }
+            }
+            lock.unlock()
+            if shouldClose && fd >= 0 {
+                Darwin.close(fd)
+            }
+        }
+    }
+
+    private enum ReapOutcome {
+        case reaped(Int32)
+        case stillAlive
+        case alreadyReapedOrMissing
+    }
+
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.termflow.engine.pty.io", qos: .userInteractive)
     private let writeQueue = DispatchQueue(label: "com.termflow.engine.pty.write", qos: .userInteractive)
 
     private var masterFD: Int32 = -1
+    private var activeManagedFD: ManagedFD?
     private var _childPID: pid_t = -1
     private var _isRunning = false
     private var hasNotifiedExit = false
+    private var hasReapedChild = false
+    private var sessionGeneration: UInt64 = 0
 
     private var readSource: DispatchSourceRead?
     private var processSource: DispatchSourceProcess?
@@ -76,6 +121,7 @@ public final class PTYSessionController: @unchecked Sendable {
             throw TermFlowEngineError.ptyError("PTY session is already running")
         }
         hasNotifiedExit = false
+        hasReapedChild = false
         lock.unlock()
 
         guard FileManager.default.isExecutableFile(atPath: executable) else {
@@ -157,13 +203,18 @@ public final class PTYSessionController: @unchecked Sendable {
             _ = fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC)
         }
 
+        let managedFD = ManagedFD(fd: fd, initialRefCount: 1)
         lock.lock()
+        self.sessionGeneration &+= 1
+        let generation = self.sessionGeneration
         self.masterFD = fd
+        self.activeManagedFD = managedFD
         self._childPID = pid
         self._isRunning = true
+        self.hasReapedChild = false
         lock.unlock()
 
-        setupDispatchSources(fd: fd, pid: pid)
+        setupDispatchSources(fd: fd, managedFD: managedFD, pid: pid, generation: generation)
     }
 
     public func write(_ text: String) {
@@ -179,19 +230,20 @@ public final class PTYSessionController: @unchecked Sendable {
             guard let self else { return }
             self.lock.lock()
             let initialFD = self.masterFD
+            let managedFD = self.activeManagedFD
             let initialRunning = self._isRunning
             self.lock.unlock()
 
-            guard initialRunning, initialFD >= 0 else { return }
+            guard initialRunning, initialFD >= 0, let managedFD else { return }
 
             data.withUnsafeBytes { rawBuf in
                 guard let base = rawBuf.baseAddress else { return }
                 var offset = 0
                 let total = rawBuf.count
-                var retries = 0
+                var zeroProgressDeadline: Date?
 
                 while offset < total {
-                    // Synchronize non-blocking Darwin.write with FD closure in rSource cancelHandler.
+                    // Synchronize non-blocking Darwin.write with FD lifetime in rSource cancelHandler.
                     self.lock.lock()
                     let currentFD = self.masterFD
                     let running = self._isRunning
@@ -208,17 +260,29 @@ public final class PTYSessionController: @unchecked Sendable {
 
                     if written > 0 {
                         offset += written
-                        retries = 0
+                        zeroProgressDeadline = nil
                     } else if written < 0 {
                         if err == EINTR {
                             continue
                         }
                         if err == EAGAIN || err == EWOULDBLOCK {
-                            retries += 1
-                            if retries > 200 {
+                            let deadline = zeroProgressDeadline ?? Date().addingTimeInterval(15.0)
+                            zeroProgressDeadline = deadline
+                            if Date() >= deadline {
                                 break
                             }
-                            usleep(2000)
+                            guard managedFD.retain() else {
+                                break
+                            }
+                            var pfd = pollfd(fd: initialFD, events: Int16(POLLOUT), revents: 0)
+                            let pollRC = Darwin.poll(&pfd, 1, 50)
+                            managedFD.release()
+                            if pollRC > 0 && (pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 {
+                                break
+                            }
+                            if pollRC < 0 && errno != EINTR {
+                                break
+                            }
                             continue
                         }
                         break
@@ -240,21 +304,24 @@ public final class PTYSessionController: @unchecked Sendable {
             var ws = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
             _ = ioctl(fd, TIOCSWINSZ, &ws)
         }
+        if running && !hasReapedChild && pid > 0 {
+            _ = Darwin.kill(-pid, SIGWINCH)
+            _ = Darwin.kill(pid, SIGWINCH)
+        }
         lock.unlock()
-
-        guard running, pid > 0 else { return }
-        _ = Darwin.kill(-pid, SIGWINCH)
-        _ = Darwin.kill(pid, SIGWINCH)
     }
 
     public func terminate() {
         lock.lock()
         let pid = _childPID
+        let generation = sessionGeneration
+        let alreadyReaped = hasReapedChild
         let rSource = readSource
         let pSource = processSource
         readSource = nil
         processSource = nil
         masterFD = -1
+        activeManagedFD = nil
         _childPID = -1
         _isRunning = false
 
@@ -269,79 +336,102 @@ public final class PTYSessionController: @unchecked Sendable {
         _onExit = nil
         lock.unlock()
 
-        // FD is closed atomically inside rSource.cancelHandler once all read handlers complete.
+        // FD is closed atomically via ManagedFD refcount once rSource.cancelHandler and any active poll() complete.
         rSource?.cancel()
         pSource?.cancel()
 
         guard pid > 0 else { return }
 
-        _ = Darwin.kill(-pid, SIGHUP)
-        _ = Darwin.kill(pid, SIGHUP)
-        _ = Darwin.kill(pid, SIGTERM)
+        if !alreadyReaped {
+            _ = Darwin.kill(-pid, SIGHUP)
+            _ = Darwin.kill(pid, SIGHUP)
+            _ = Darwin.kill(pid, SIGTERM)
+        }
 
         // Attempt a fast non-blocking reap first; if still running, reap on a background utility queue
         // with bounded SIGKILL escalation so terminate() never blocks the caller indefinitely.
-        var status: Int32 = 0
-        let immediate = waitpid(pid, &status, WNOHANG)
-        if immediate == pid {
-            exitHandler?(Self.decodeExitStatus(status))
+        switch tryReapChildNonBlocking(pid: pid, generation: generation) {
+        case .reaped(let code):
+            exitHandler?(code)
             return
-        }
-        if immediate < 0 {
+        case .alreadyReapedOrMissing:
             exitHandler?(0)
             return
+        case .stillAlive:
+            break
         }
 
-        DispatchQueue.global(qos: .utility).async {
-            var bgStatus: Int32 = 0
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var finalCode: Int32 = 0
             var reaped = false
             for _ in 0..<15 {
-                let res = waitpid(pid, &bgStatus, WNOHANG)
-                if res == pid || res < 0 {
+                let outcome = self?.tryReapChildNonBlocking(pid: pid, generation: generation) ?? .alreadyReapedOrMissing
+                switch outcome {
+                case .reaped(let code):
+                    finalCode = code
                     reaped = true
+                case .alreadyReapedOrMissing:
+                    reaped = true
+                case .stillAlive:
                     break
                 }
+                if reaped { break }
                 usleep(10_000)
             }
+
             if !reaped {
-                _ = Darwin.kill(-pid, SIGKILL)
-                _ = Darwin.kill(pid, SIGKILL)
+                var shouldKill = false
+                if let self {
+                    self.lock.lock()
+                    shouldKill = (self.sessionGeneration == generation && !self.hasReapedChild)
+                    self.lock.unlock()
+                }
+                if shouldKill {
+                    _ = Darwin.kill(-pid, SIGKILL)
+                    _ = Darwin.kill(pid, SIGKILL)
+                }
                 for _ in 0..<50 {
-                    let res = waitpid(pid, &bgStatus, WNOHANG)
-                    if res == pid || res < 0 {
+                    let outcome = self?.tryReapChildNonBlocking(pid: pid, generation: generation) ?? .alreadyReapedOrMissing
+                    switch outcome {
+                    case .reaped(let code):
+                        finalCode = code
+                        reaped = true
+                    case .alreadyReapedOrMissing:
+                        reaped = true
+                    case .stillAlive:
                         break
                     }
+                    if reaped { break }
                     usleep(10_000)
                 }
             }
-            exitHandler?(Self.decodeExitStatus(bgStatus))
+            exitHandler?(finalCode)
         }
     }
 
     // MARK: - Private
 
-    private func setupDispatchSources(fd: Int32, pid: pid_t) {
+    private func setupDispatchSources(fd: Int32, managedFD: ManagedFD, pid: pid_t, generation: UInt64) {
         let rSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
         rSource.setEventHandler { [weak self] in
             self?.drainMasterFD(fd: fd)
         }
         rSource.setCancelHandler { [weak self] in
-            // Single authoritative close site prevents double-close and write-after-close races.
+            // Single authoritative release site prevents double-close and write/poll-after-close races.
             if let self {
                 self.lock.lock()
                 if self.masterFD == fd {
                     self.masterFD = -1
+                    self.activeManagedFD = nil
                 }
-                Darwin.close(fd)
                 self.lock.unlock()
-            } else {
-                Darwin.close(fd)
             }
+            managedFD.release()
         }
 
         let pSource = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: ioQueue)
         pSource.setEventHandler { [weak self] in
-            self?.handleProcessExit(pid: pid)
+            self?.handleProcessExit(pid: pid, generation: generation)
         }
 
         lock.lock()
@@ -385,7 +475,26 @@ public final class PTYSessionController: @unchecked Sendable {
         }
     }
 
-    private func handleProcessExit(pid: pid_t) {
+    private func tryReapChildNonBlocking(pid: pid_t, generation: UInt64) -> ReapOutcome {
+        lock.lock()
+        defer { lock.unlock() }
+        guard pid > 0, sessionGeneration == generation, !hasReapedChild else {
+            return .alreadyReapedOrMissing
+        }
+        var status: Int32 = 0
+        let res = waitpid(pid, &status, WNOHANG)
+        if res == pid {
+            hasReapedChild = true
+            return .reaped(Self.decodeExitStatus(status))
+        }
+        if res < 0 {
+            hasReapedChild = true
+            return .alreadyReapedOrMissing
+        }
+        return .stillAlive
+    }
+
+    private func handleProcessExit(pid: pid_t, generation: UInt64) {
         // Drain any remaining buffered output from PTY before closing.
         lock.lock()
         let fd = masterFD
@@ -394,52 +503,65 @@ public final class PTYSessionController: @unchecked Sendable {
             drainMasterFD(fd: fd)
         }
 
-        var status: Int32 = 0
-        let res = waitpid(pid, &status, WNOHANG)
-        let exitCode: Int32
-        if res == pid {
-            exitCode = Self.decodeExitStatus(status)
-        } else {
-            var blockStatus: Int32 = 0
-            let res2 = waitpid(pid, &blockStatus, 0)
-            exitCode = res2 == pid ? Self.decodeExitStatus(blockStatus) : 0
+        var exitCode: Int32 = 0
+        switch tryReapChildNonBlocking(pid: pid, generation: generation) {
+        case .reaped(let code):
+            exitCode = code
+        case .alreadyReapedOrMissing:
+            exitCode = 0
+        case .stillAlive:
+            for _ in 0..<50 {
+                usleep(2_000)
+                let outcome = tryReapChildNonBlocking(pid: pid, generation: generation)
+                if case .reaped(let code) = outcome {
+                    exitCode = code
+                    break
+                }
+                if case .alreadyReapedOrMissing = outcome {
+                    break
+                }
+            }
         }
 
-        finishSession(exitCode: exitCode)
+        finishSession(exitCode: exitCode, generation: generation)
     }
 
     private func reapIfPossible() {
         lock.lock()
         let pid = _childPID
+        let generation = sessionGeneration
         lock.unlock()
         guard pid > 0 else { return }
 
-        var status: Int32 = 0
-        let res = waitpid(pid, &status, WNOHANG)
-        if res == pid {
-            finishSession(exitCode: Self.decodeExitStatus(status))
+        if case .reaped(let code) = tryReapChildNonBlocking(pid: pid, generation: generation) {
+            finishSession(exitCode: code, generation: generation)
         }
     }
 
-    private func finishSession(exitCode: Int32) {
+    private func finishSession(exitCode: Int32, generation: UInt64) {
         lock.lock()
+        guard sessionGeneration == generation else {
+            lock.unlock()
+            return
+        }
         let rSource = readSource
         let pSource = processSource
         readSource = nil
         processSource = nil
         masterFD = -1
+        activeManagedFD = nil
         _childPID = -1
         _isRunning = false
         lock.unlock()
 
         rSource?.cancel()
         pSource?.cancel()
-        notifyExitIfNeeded(exitCode: exitCode)
+        notifyExitIfNeeded(exitCode: exitCode, generation: generation)
     }
 
-    private func notifyExitIfNeeded(exitCode: Int32) {
+    private func notifyExitIfNeeded(exitCode: Int32, generation: UInt64) {
         lock.lock()
-        if hasNotifiedExit {
+        if sessionGeneration != generation || hasNotifiedExit {
             _onOutput = nil
             _onExit = nil
             lock.unlock()

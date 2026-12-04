@@ -91,6 +91,7 @@ private final class ProcessRunState: @unchecked Sendable {
     func registerProcessAndCheckCancel(_ proc: Process) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        if isFinished { return false }
         self.process = proc
         return wasCancelled
     }
@@ -101,15 +102,16 @@ private final class ProcessRunState: @unchecked Sendable {
         return wasCancelled
     }
 
-    func setTimeoutWorkItem(_ item: DispatchWorkItem) {
+    func setTimeoutWorkItem(_ item: DispatchWorkItem) -> Bool {
         lock.lock()
         if isFinished {
             lock.unlock()
             item.cancel()
-            return
+            return false
         }
         self.timeoutWorkItem = item
         lock.unlock()
+        return true
     }
 
     func cancelFromTask() {
@@ -189,8 +191,12 @@ private final class ProcessRunState: @unchecked Sendable {
         if proc.isRunning {
             proc.terminate()
             if pid > 0 {
-                let item = DispatchWorkItem {
-                    if proc.isRunning {
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    let stillActive = !self.isFinished
+                    self.lock.unlock()
+                    if stillActive && proc.isRunning {
                         _ = Darwin.kill(pid, SIGKILL)
                     }
                 }
@@ -216,7 +222,8 @@ enum ProcessRunner {
         stdinData: Data? = nil,
         workingDirectory: URL? = nil,
         timeout: TimeInterval? = 30,
-        maxOutputBytes: Int = 16 * 1024 * 1024
+        maxOutputBytes: Int = 16 * 1024 * 1024,
+        onStdoutChunk: (@Sendable (Data) -> Void)? = nil
     ) async throws -> ProcessExecutionResult {
         try Task.checkCancellation()
 
@@ -271,7 +278,7 @@ enum ProcessRunner {
                 eofGroup.enter()
                 let outSource = DispatchSource.makeReadSource(fileDescriptor: outFD, queue: readQueue)
                 outSource.setEventHandler {
-                    drainPipeFD(outFD, into: stdoutBuffer, source: outSource, state: state)
+                    drainPipeFD(outFD, into: stdoutBuffer, source: outSource, state: state, onChunk: onStdoutChunk)
                 }
                 outSource.setCancelHandler {
                     try? outReadHandle.close()
@@ -348,6 +355,18 @@ enum ProcessRunner {
                     }
                 }
 
+                if state.isCancelledBeforeLaunch() || Task.isCancelled {
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    if let stdinPipe {
+                        try? stdinPipe.fileHandleForWriting.close()
+                    }
+                    outSource.cancel()
+                    errSource.cancel()
+                    state.finish(with: .failure(CancellationError()))
+                    return
+                }
+
                 do {
                     try process.run()
                 } catch {
@@ -375,11 +394,12 @@ enum ProcessRunner {
                     let timeoutItem = DispatchWorkItem {
                         state.triggerTimeout()
                     }
-                    state.setTimeoutWorkItem(timeoutItem)
-                    DispatchQueue.global(qos: .utility).asyncAfter(
-                        deadline: .now() + timeout,
-                        execute: timeoutItem
-                    )
+                    if state.setTimeoutWorkItem(timeoutItem) {
+                        DispatchQueue.global(qos: .utility).asyncAfter(
+                            deadline: .now() + timeout,
+                            execute: timeoutItem
+                        )
+                    }
                 }
 
                 if let stdinPipe, let stdinData {
@@ -415,7 +435,8 @@ enum ProcessRunner {
         _ fd: Int32,
         into buffer: LockedDataBuffer,
         source: DispatchSourceRead,
-        state: ProcessRunState
+        state: ProcessRunState,
+        onChunk: (@Sendable (Data) -> Void)? = nil
     ) {
         var chunk = [UInt8](repeating: 0, count: 16384)
         while true {
@@ -424,6 +445,9 @@ enum ProcessRunner {
                 return Darwin.read(fd, base, rawBuf.count)
             }
             if n > 0 {
+                if let onChunk {
+                    onChunk(Data(chunk.prefix(n)))
+                }
                 let hitLimit = chunk.withUnsafeBytes { rawBuf in
                     buffer.append(UnsafeRawBufferPointer(start: rawBuf.baseAddress, count: n))
                 }
