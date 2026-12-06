@@ -1229,6 +1229,104 @@ final class TermFlowUITests: XCTestCase {
         XCTAssertNotNil(saved.passwordSecretId)
     }
 
+    func testHostEditorLoadsExistingPasswordAndSkipsRedundantSecretWrite() throws {
+        let (workspace, tempDir) = makeIsolatedWorkspace()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let secretKey = "host-password-existing"
+        try workspace.vault.secrets.saveSecret("P@ss0O1lI!", forKey: secretKey)
+        let host = TermFlowCore.Host(
+            label: "Prod DB",
+            hostname: "10.0.0.50",
+            port: 22,
+            username: "root",
+            authMethod: .password,
+            passwordSecretId: secretKey
+        )
+        workspace.vault.upsertHost(host)
+
+        // 1. Existing password host loads stored secret for reveal/copy
+        XCTAssertEqual(
+            HostEditorSheet.loadExistingPassword(for: host, secrets: workspace.vault.secrets),
+            .loaded("P@ss0O1lI!")
+        )
+
+        // 2. Saving with unchanged loaded password must not rewrite secret store
+        let unchanged = try HostEditorSheet.buildSavedHost(
+            existingHost: host,
+            label: "Prod DB Renamed",
+            hostname: "10.0.0.50",
+            portText: "22",
+            username: "root",
+            authMethod: .password,
+            keyId: nil,
+            passwordInput: "P@ss0O1lI!",
+            originalLoadedPassword: "P@ss0O1lI!",
+            groupId: nil,
+            jumpHostId: nil,
+            tagsText: "",
+            startupSnippet: "",
+            themeId: "",
+            keepAliveText: "30",
+            compression: false,
+            isFavorite: false,
+            notes: "renamed only",
+            secrets: FailingSecretStore()
+        )
+        XCTAssertEqual(unchanged.passwordSecretId, secretKey)
+        XCTAssertEqual(try workspace.vault.secrets.loadSecret(forKey: secretKey), "P@ss0O1lI!")
+
+        // 3. Modifying password writes new secret
+        let updated = try HostEditorSheet.buildSavedHost(
+            existingHost: host,
+            label: "Prod DB Renamed",
+            hostname: "10.0.0.50",
+            portText: "22",
+            username: "root",
+            authMethod: .password,
+            keyId: nil,
+            passwordInput: "NewPass#99",
+            originalLoadedPassword: "P@ss0O1lI!",
+            groupId: nil,
+            jumpHostId: nil,
+            tagsText: "",
+            startupSnippet: "",
+            themeId: "",
+            keepAliveText: "30",
+            compression: false,
+            isFavorite: false,
+            notes: "",
+            secrets: workspace.vault.secrets
+        )
+        XCTAssertEqual(updated.passwordSecretId, secretKey)
+        XCTAssertEqual(try workspace.vault.secrets.loadSecret(forKey: secretKey), "NewPass#99")
+
+        // 4. Missing or failing secret read returns .unavailable and non-password returns .none
+        let missingHost = TermFlowCore.Host(
+            label: "Missing Secret",
+            hostname: "10.0.0.51",
+            port: 22,
+            username: "root",
+            authMethod: .password,
+            passwordSecretId: "non-existent-key"
+        )
+        XCTAssertEqual(
+            HostEditorSheet.loadExistingPassword(for: missingHost, secrets: workspace.vault.secrets),
+            .unavailable
+        )
+        let agentHost = TermFlowCore.Host(
+            label: "Agent Host",
+            hostname: "10.0.0.52",
+            port: 22,
+            username: "root",
+            authMethod: .sshAgent
+        )
+        XCTAssertEqual(
+            HostEditorSheet.loadExistingPassword(for: agentHost, secrets: workspace.vault.secrets),
+            .none
+        )
+    }
+
     func testTopOfScreenPasswordPromptSuppressionPendingSnippetFlushPrefixPreservationAndMaxResults10() {
         let (workspace, tempDir) = makeIsolatedWorkspace()
         defer { try? FileManager.default.removeItem(at: tempDir) }

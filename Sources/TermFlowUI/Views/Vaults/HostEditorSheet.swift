@@ -31,6 +31,8 @@ public struct HostEditorSheet: View {
     @State private var authMethod: AuthMethod = .sshAgent
     @State private var keyId: UUID?
     @State private var passwordInput: String = ""
+    @State private var loadedStoredPassword: String?
+    @State private var passwordLoadFailed: Bool = false
     @State private var groupId: UUID?
     @State private var jumpHostId: UUID?
     @State private var tagsText: String = ""
@@ -51,6 +53,41 @@ public struct HostEditorSheet: View {
     @State private var snippetOverrides: [UUID: Bool] = [:]
     @State private var snippetFilterQuery: String = ""
     @State private var snippetFilterMode: SnippetBindingFilter = .all
+
+    public enum LoadedPasswordState: Equatable {
+        case none
+        case loaded(String)
+        case unavailable
+    }
+
+    private var passwordPlaceholder: String {
+        if existingHost?.passwordSecretId != nil {
+            return passwordLoadFailed
+                ? "未能读取原密码，输入新密码覆盖或留空保持不变"
+                : "留空则保持原密码"
+        }
+        return "输入连接密码（本地 AES-256 加密保存）"
+    }
+
+    public static func loadExistingPassword(
+        for host: TermFlowCore.Host?,
+        secrets: any SecretStore
+    ) -> LoadedPasswordState {
+        guard let host,
+              host.authMethod == .password,
+              let secretId = host.passwordSecretId,
+              !secretId.isEmpty else {
+            return .none
+        }
+        do {
+            if let value = try secrets.loadSecret(forKey: secretId), !value.isEmpty {
+                return .loaded(value)
+            }
+            return .unavailable
+        } catch {
+            return .unavailable
+        }
+    }
 
     public init(host: TermFlowCore.Host?, workspace: AppWorkspaceViewModel, palette: AppChromePalette) {
         self.existingHost = host
@@ -160,12 +197,12 @@ public struct HostEditorSheet: View {
                             } else if authMethod == .password {
                                 labeledField("密码") {
                                     TermFlowTextField(
-                                        existingHost?.passwordSecretId != nil
-                                            ? "留空则保持原密码"
-                                            : "已通过本地 AES-256 加密保存（无钥匙串弹窗）",
+                                        passwordPlaceholder,
                                         text: $passwordInput,
                                         palette: palette,
-                                        isSecure: true
+                                        isSecure: true,
+                                        isMonospaced: true,
+                                        allowCopy: true
                                     )
                                 }
                             }
@@ -518,6 +555,20 @@ public struct HostEditorSheet: View {
         username = host.username
         authMethod = host.authMethod
         keyId = host.keyId
+        switch Self.loadExistingPassword(for: host, secrets: workspace.vault.secrets) {
+        case .loaded(let stored):
+            loadedStoredPassword = stored
+            passwordInput = stored
+            passwordLoadFailed = false
+        case .unavailable:
+            loadedStoredPassword = nil
+            passwordInput = ""
+            passwordLoadFailed = true
+        case .none:
+            loadedStoredPassword = nil
+            passwordInput = ""
+            passwordLoadFailed = false
+        }
         groupId = host.groupId
         jumpHostId = host.jumpHostId
         tagsText = host.tags.joined(separator: ", ")
@@ -538,6 +589,7 @@ public struct HostEditorSheet: View {
         authMethod: AuthMethod,
         keyId: UUID?,
         passwordInput: String,
+        originalLoadedPassword: String? = nil,
         groupId: UUID?,
         jumpHostId: UUID?,
         tagsText: String,
@@ -563,6 +615,11 @@ public struct HostEditorSheet: View {
                 if secretId == nil {
                     throw HostEditorError.missingPassword
                 }
+            } else if let existingSecretId = secretId,
+                      !existingSecretId.isEmpty,
+                      let originalLoadedPassword,
+                      passwordInput == originalLoadedPassword {
+                secretId = existingSecretId
             } else {
                 let key = secretId ?? "host-password-\(hostId.uuidString)"
                 do {
@@ -616,6 +673,7 @@ public struct HostEditorSheet: View {
                 authMethod: authMethod,
                 keyId: keyId,
                 passwordInput: passwordInput,
+                originalLoadedPassword: loadedStoredPassword,
                 groupId: groupId,
                 jumpHostId: jumpHostId,
                 tagsText: tagsText,

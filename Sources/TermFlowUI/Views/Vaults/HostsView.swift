@@ -23,6 +23,9 @@ public struct HostsView: View {
     @State private var isNewGroupSheetPresented: Bool = false
     @State private var newGroupName: String = ""
     @State private var isHoveringMoreMenu: Bool = false
+    @State private var toastMessage: String?
+    @State private var toastIsError: Bool = false
+    @State private var toastDismissTask: Task<Void, Never>?
 
     private enum GroupFilter: Hashable {
         case all
@@ -129,6 +132,7 @@ public struct HostsView: View {
                                                     onConnect: { connect(host) },
                                                     onOpenSFTP: { openSFTP(host) },
                                                     onEdit: { edit(host) },
+                                                    onCopyPassword: canCopyPassword(for: host) ? { copyPassword(for: host) } : nil,
                                                     onStartBatchSelect: { enterSelectionMode(preselecting: host.id) },
                                                     onDelete: { delete(host) }
                                                 )
@@ -169,6 +173,7 @@ public struct HostsView: View {
                                                     onConnect: { connect(host) },
                                                     onOpenSFTP: { openSFTP(host) },
                                                     onEdit: { edit(host) },
+                                                    onCopyPassword: canCopyPassword(for: host) ? { copyPassword(for: host) } : nil,
                                                     onStartBatchSelect: { enterSelectionMode(preselecting: host.id) },
                                                     onDelete: { delete(host) }
                                                 )
@@ -254,8 +259,34 @@ public struct HostsView: View {
                     .padding(.bottom, 18)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+                if let toastMessage {
+                    HStack(spacing: 7) {
+                        Image(systemName: toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(toastIsError ? palette.danger : palette.connectedAccent)
+                        Text(toastMessage)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(palette.popoverBg, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(palette.borderStrong, lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.12), radius: 10, y: 4)
+                    .padding(.bottom, isSelectionMode ? 76 : 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .onTapGesture {
+                        toastDismissTask?.cancel()
+                        toastDismissTask = nil
+                        self.toastMessage = nil
+                    }
+                }
             }
             .animation(.snappy(duration: 0.2), value: isSelectionMode)
+            .animation(.snappy(duration: 0.2), value: toastMessage)
         }
         .batchSelectionShortcuts(
             isSelectionMode: isSelectionMode,
@@ -315,6 +346,8 @@ public struct HostsView: View {
         }
         .onDisappear {
             draggingEntryId = nil
+            toastDismissTask?.cancel()
+            toastDismissTask = nil
         }
         .alert(
             "确定删除已选的 \(deletionImpact.hostCount) 台主机？",
@@ -486,6 +519,33 @@ public struct HostsView: View {
     private func edit(_ host: TermFlowCore.Host) {
         selectHost(host.id)
         editingHost = host
+    }
+
+    private func canCopyPassword(for host: TermFlowCore.Host) -> Bool {
+        host.authMethod == .password && !(host.passwordSecretId?.isEmpty ?? true)
+    }
+
+    private func copyPassword(for host: TermFlowCore.Host) {
+        switch HostEditorSheet.loadExistingPassword(for: host, secrets: workspace.vault.secrets) {
+        case .loaded(let password):
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(password, forType: .string)
+            showToast("已复制「\(host.label)」的密码")
+        case .unavailable, .none:
+            showToast("未能读取「\(host.label)」的密码", isError: true)
+        }
+    }
+
+    private func showToast(_ message: String, isError: Bool = false) {
+        toastDismissTask?.cancel()
+        toastIsError = isError
+        toastMessage = message
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard !Task.isCancelled else { return }
+            toastMessage = nil
+        }
     }
 
     private func delete(_ host: TermFlowCore.Host) {
@@ -825,6 +885,7 @@ private struct HostTileView: View {
     let onConnect: () -> Void
     let onOpenSFTP: () -> Void
     let onEdit: () -> Void
+    let onCopyPassword: (() -> Void)?
     let onStartBatchSelect: () -> Void
     let onDelete: () -> Void
 
@@ -937,6 +998,7 @@ private struct HostTileView: View {
                 onConnect: onConnect,
                 onOpenSFTP: onOpenSFTP,
                 onEdit: onEdit,
+                onCopyPassword: onCopyPassword,
                 onToggleFavorite: onToggleFavorite,
                 onStartBatchSelect: onStartBatchSelect,
                 onDelete: onDelete
@@ -960,6 +1022,7 @@ private struct HostListRowView: View {
     let onConnect: () -> Void
     let onOpenSFTP: () -> Void
     let onEdit: () -> Void
+    let onCopyPassword: (() -> Void)?
     let onStartBatchSelect: () -> Void
     let onDelete: () -> Void
 
@@ -1070,6 +1133,7 @@ private struct HostListRowView: View {
                 onConnect: onConnect,
                 onOpenSFTP: onOpenSFTP,
                 onEdit: onEdit,
+                onCopyPassword: onCopyPassword,
                 onToggleFavorite: onToggleFavorite,
                 onStartBatchSelect: onStartBatchSelect,
                 onDelete: onDelete
@@ -1165,6 +1229,7 @@ private struct HostContextMenuItems: View {
     let onConnect: () -> Void
     let onOpenSFTP: () -> Void
     let onEdit: () -> Void
+    let onCopyPassword: (() -> Void)?
     let onToggleFavorite: () -> Void
     let onStartBatchSelect: () -> Void
     let onDelete: () -> Void
@@ -1190,6 +1255,14 @@ private struct HostContextMenuItems: View {
             onEdit()
         } label: {
             Label("编辑主机", systemImage: "pencil")
+        }
+
+        if let onCopyPassword {
+            Button {
+                onCopyPassword()
+            } label: {
+                Label("复制密码", systemImage: "key")
+            }
         }
 
         Button {

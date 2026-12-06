@@ -312,10 +312,14 @@ public struct TermFlowTextField: View {
     private let palette: AppChromePalette
     private let isSecure: Bool
     private let isMonospaced: Bool
+    private let allowCopy: Bool
     private let leadingIcon: String?
     private let onSubmit: (() -> Void)?
 
     @FocusState private var isFocused: Bool
+    @State private var isPasswordRevealed: Bool = false
+    @State private var didCopyRecently: Bool = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
 
     public init(
         _ placeholder: String,
@@ -323,6 +327,7 @@ public struct TermFlowTextField: View {
         palette: AppChromePalette,
         isSecure: Bool = false,
         isMonospaced: Bool = false,
+        allowCopy: Bool = false,
         leadingIcon: String? = nil,
         onSubmit: (() -> Void)? = nil
     ) {
@@ -331,6 +336,7 @@ public struct TermFlowTextField: View {
         self.palette = palette
         self.isSecure = isSecure
         self.isMonospaced = isMonospaced
+        self.allowCopy = allowCopy
         self.leadingIcon = leadingIcon
         self.onSubmit = onSubmit
     }
@@ -343,7 +349,7 @@ public struct TermFlowTextField: View {
                     .foregroundStyle(isFocused ? palette.focusBorder : palette.textSecondary)
             }
             Group {
-                if isSecure {
+                if isSecure && !isPasswordRevealed {
                     SecureField(placeholder, text: $text)
                 } else {
                     TextField(placeholder, text: $text)
@@ -368,6 +374,49 @@ public struct TermFlowTextField: View {
                 }
                 .buttonStyle(.termFlowFlat)
             }
+
+            if allowCopy || isSecure {
+                HStack(spacing: 2) {
+                    if allowCopy, !text.isEmpty {
+                        TermFlowInlineFieldActionButton(
+                            icon: didCopyRecently ? "checkmark" : "doc.on.doc",
+                            foreground: didCopyRecently ? palette.connectedAccent : palette.textSecondary,
+                            hoverForeground: didCopyRecently ? palette.connectedAccent : palette.textPrimary,
+                            palette: palette,
+                            help: didCopyRecently ? "已复制" : "复制"
+                        ) {
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(text, forType: .string)
+                            didCopyRecently = true
+                            copyFeedbackTask?.cancel()
+                            copyFeedbackTask = Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                                guard !Task.isCancelled else { return }
+                                didCopyRecently = false
+                            }
+                        }
+                    }
+
+                    if isSecure {
+                        TermFlowInlineFieldActionButton(
+                            icon: isPasswordRevealed ? "eye.slash" : "eye",
+                            foreground: isPasswordRevealed ? palette.accent : palette.textSecondary,
+                            hoverForeground: palette.textPrimary,
+                            palette: palette,
+                            help: isPasswordRevealed ? "隐藏密码" : "显示密码"
+                        ) {
+                            let wasFocused = isFocused
+                            isPasswordRevealed.toggle()
+                            if wasFocused {
+                                DispatchQueue.main.async {
+                                    isFocused = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7.5)
@@ -379,6 +428,38 @@ public struct TermFlowTextField: View {
                     lineWidth: isFocused ? 1.2 : 1
                 )
         )
+        .onDisappear {
+            copyFeedbackTask?.cancel()
+            copyFeedbackTask = nil
+        }
+    }
+}
+
+private struct TermFlowInlineFieldActionButton: View {
+    let icon: String
+    let foreground: Color
+    let hoverForeground: Color
+    let palette: AppChromePalette
+    let help: String
+    let action: () -> Void
+
+    @State private var isHovered: Bool = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(isHovered ? hoverForeground : foreground)
+                .frame(width: 22, height: 22)
+                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .background(
+                    (isHovered ? palette.surfaceHover.opacity(0.85) : Color.clear),
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+        }
+        .buttonStyle(.termFlowFlat)
+        .onHover { isHovered = $0 }
+        .help(help)
     }
 }
 
