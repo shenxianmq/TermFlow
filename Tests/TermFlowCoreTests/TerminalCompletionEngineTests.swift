@@ -161,7 +161,42 @@ final class TerminalCompletionEngineTests: XCTestCase {
             limit: 8,
             requireTrailingWordEnd: true
         )
-        XCTAssertEqual(cdSpaceSnippets.map(\.displayText), ["cd /srv/docker"])
+        XCTAssertEqual(cdSpaceSnippets.map(\.displayText), ["docker dir"])
+        XCTAssertNil(cdSpaceSnippets.first?.secondaryText)
+        XCTAssertEqual(cdSpaceSnippets.first?.snippet?.command, "cd /srv/docker")
+    }
+
+    func testInlineSnippetCompletionDisplaysLabelOnlyWithoutTrailingCommand() {
+        let snippets = [
+            Snippet(label: "重启核心服务", command: "docker compose -f /srv/prod/docker-compose.yml restart api"),
+            Snippet(label: "docker push Service env", command: "docker buildx build --push -t registry.example.com/service:env ."),
+            Snippet(label: "   ", command: "systemctl status nginx")
+        ]
+
+        // 1. Command-only match still displays the snippet name, with no secondary command text and no misapplied label ranges
+        let byCommand = engine.matchSnippetsInline(query: "compose", snippets: snippets, limit: 8)
+        XCTAssertEqual(byCommand.map(\.displayText), ["重启核心服务"])
+        XCTAssertNil(byCommand.first?.secondaryText)
+        XCTAssertEqual(byCommand.first?.matchRanges, [])
+
+        // 2. Label-only match displays the snippet name cleanly without trailing command text
+        let byLabel = engine.matchSnippetsInline(query: "重启", snippets: snippets, limit: 8)
+        XCTAssertEqual(byLabel.map(\.displayText), ["重启核心服务"])
+        XCTAssertNil(byLabel.first?.secondaryText)
+        XCTAssertEqual(byLabel.first?.matchRanges, [MatchRange(start: 0, length: 2)])
+
+        // 3. Matching both label and command still prioritizes showing the snippet name and highlights the label match
+        let byBoth = engine.matchSnippetsInline(query: "docker", snippets: snippets, limit: 8)
+        let bothItem = byBoth.first(where: { $0.snippet?.label == "docker push Service env" })
+        XCTAssertEqual(bothItem?.displayText, "docker push Service env")
+        XCTAssertNil(bothItem?.secondaryText)
+        XCTAssertEqual(bothItem?.matchRanges, [MatchRange(start: 0, length: 6)])
+
+        // 4. Unnamed snippet falls back to displaying command text without secondary text
+        let unnamed = engine.matchSnippetsInline(query: "nginx", snippets: snippets, limit: 8)
+        XCTAssertEqual(unnamed.map(\.displayText), ["systemctl status nginx"])
+        XCTAssertNil(unnamed.first?.secondaryText)
+        XCTAssertFalse(unnamed.first?.matchRanges.isEmpty ?? true)
     }
 
     func testMultiWordSnippetMatchingMatchesMidLabelAndMidCommandWords() {

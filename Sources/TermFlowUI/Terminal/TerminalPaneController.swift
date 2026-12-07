@@ -737,12 +737,12 @@ public final class TerminalPaneController: ObservableObject, Identifiable {
 
     private static func legacySnippetMatch(from item: TerminalCompletionItem) -> SnippetMatch? {
         guard case .snippet(let snippet) = item.kind else { return nil }
-        let matchedCommand = (item.displayText == snippet.command)
+        let showsCommandFallback = snippet.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return SnippetMatch(
             snippet: snippet,
             score: item.score,
-            commandMatchRanges: matchedCommand ? item.matchRanges : [],
-            labelMatchRanges: matchedCommand ? [] : item.matchRanges
+            commandMatchRanges: showsCommandFallback ? item.matchRanges : [],
+            labelMatchRanges: showsCommandFallback ? [] : item.matchRanges
         )
     }
 

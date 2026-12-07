@@ -92,13 +92,23 @@ public struct InlineSnippetPopoverView: View {
                         iconView(for: item.kind)
                             .frame(width: 15, height: 15, alignment: .center)
 
-                        Text(highlightedText(item.displayText, ranges: item.matchRanges))
-                            .font(.system(size: 12.5, weight: .regular, design: .monospaced))
+                        let isNamedSnippet: Bool = {
+                            if case .snippet(let snippet) = item.kind {
+                                return !snippet.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                            return false
+                        }()
+                        let fontDesign: Font.Design = isNamedSnippet ? .default : .monospaced
+
+                        Text(highlightedText(item.displayText, ranges: item.matchRanges, design: fontDesign))
+                            .font(.system(size: 12.5, weight: .regular, design: fontDesign))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        if let secondary = item.secondaryText, !secondary.isEmpty {
+                        if case .snippet = item.kind {
+                            EmptyView()
+                        } else if let secondary = item.secondaryText, !secondary.isEmpty {
                             Text(verbatim: secondary)
                                 .font(.system(size: 10.5, weight: .regular))
                                 .foregroundStyle(palette.textTertiary)
@@ -155,7 +165,11 @@ public struct InlineSnippetPopoverView: View {
         }
     }
 
-    private func highlightedText(_ source: String, ranges: [MatchRange]) -> AttributedString {
+    private func highlightedText(
+        _ source: String,
+        ranges: [MatchRange],
+        design: Font.Design = .monospaced
+    ) -> AttributedString {
         var attributed = AttributedString(source)
         attributed.foregroundColor = palette.textPrimary.opacity(palette.isDark ? 0.88 : 0.92)
 
@@ -176,7 +190,7 @@ public struct InlineSnippetPopoverView: View {
                let attrEnd = AttributedString.Index(strEnd, within: attributed) {
                 attributed[attrStart..<attrEnd].backgroundColor = highlightBg
                 attributed[attrStart..<attrEnd].foregroundColor = palette.textPrimary
-                attributed[attrStart..<attrEnd].font = .system(size: 12.5, weight: .medium, design: .monospaced)
+                attributed[attrStart..<attrEnd].font = .system(size: 12.5, weight: .medium, design: design)
             }
         }
         return attributed

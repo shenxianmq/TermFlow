@@ -962,6 +962,7 @@ public final class TerminalCompletionEngine: Sendable {
             if cleanCommand.lowercased() == loweredQuery {
                 continue
             }
+            let cleanLabel = snippet.label.trimmingCharacters(in: .whitespacesAndNewlines)
 
             let cmdMatch = matchCommandText(
                 snippet.command,
@@ -969,8 +970,8 @@ public final class TerminalCompletionEngine: Sendable {
                 tokens: tokens,
                 requireTrailingWordEnd: requireTrailingWordEnd
             )
-            let labelMatch = matchCommandText(
-                snippet.label,
+            let labelMatch = cleanLabel.isEmpty ? nil : matchCommandText(
+                cleanLabel,
                 fullQueryLower: loweredQuery,
                 tokens: tokens,
                 requireTrailingWordEnd: requireTrailingWordEnd
@@ -979,29 +980,28 @@ public final class TerminalCompletionEngine: Sendable {
             guard cmdMatch != nil || labelMatch != nil else { continue }
 
             let baseScore: Double
-            let displayText: String
-            let secondaryText: String?
-            let ranges: [MatchRange]
-
-            let cleanLabel = snippet.label.trimmingCharacters(in: .whitespacesAndNewlines)
             if let cmdMatch, let labelMatch {
                 baseScore = cmdMatch.score + labelMatch.score * 0.22 + 10.0
-                displayText = snippet.command
-                secondaryText = (cleanLabel.isEmpty || cleanLabel == cleanCommand) ? nil : cleanLabel
-                ranges = cmdMatch.ranges
             } else if let cmdMatch {
                 baseScore = cmdMatch.score
-                displayText = snippet.command
-                secondaryText = (cleanLabel.isEmpty || cleanLabel == cleanCommand) ? nil : cleanLabel
-                ranges = cmdMatch.ranges
             } else if let labelMatch {
                 baseScore = labelMatch.score * 0.72
-                displayText = cleanLabel.isEmpty ? snippet.command : cleanLabel
-                secondaryText = (cleanLabel.isEmpty || cleanLabel == cleanCommand) ? nil : cleanCommand
-                ranges = labelMatch.ranges
             } else {
                 continue
             }
+
+            // Always show the snippet's name in inline terminal completion without trailing command text,
+            // falling back to command only when the snippet has no name.
+            let displayText: String
+            let ranges: [MatchRange]
+            if !cleanLabel.isEmpty {
+                displayText = cleanLabel
+                ranges = labelMatch?.ranges ?? []
+            } else {
+                displayText = snippet.command
+                ranges = cmdMatch?.ranges ?? []
+            }
+            let secondaryText: String? = nil
 
             let isDedicated = snippetContext.map { snippet.scope.isDedicated(to: $0) } ?? false
             let dedicatedBoost = isDedicated ? 25.0 : 0.0
